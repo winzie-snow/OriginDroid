@@ -1,0 +1,92 @@
+name: Debug APK
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    # A push to an in-repo PR already produces the phone APK.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - name: Test firmware preview and assemble the ARM64 app
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
+      - name: Check debug signature and packaged JNI library
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose "$apk"
+          unzip -t "$apk" lib/arm64-v8a/libprobe.so
+          cp "$apk" OriginDroid-debug.apk
+          sha256sum OriginDroid-debug.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OriginDroid-debug
+          path: OriginDroid-debug.apk
+          if-no-files-found: error
+
+  smoke:
+    name: Android 15 UI smoke test
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - name: Build a separate x86_64 emulator APK
+        run: ./gradlew -PprobeEmulator=true :app:assembleDebug --console=plain
+      - name: Launch a clean API 35 emulator and check the preview
+        timeout-minutes: 10
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          # The emulator only needs the completed test APK. Release the CI-only NDK and Gradle daemon.
+          ./gradlew --stop
+          sdkmanager --uninstall "ndk;28.2.13676358" >/dev/null
+          sdkmanager "system-images;android-35;google_apis;x86_64" "emulator" >/dev/null
+          echo no | avdmanager create avd -f -n preview -k "system-images;android-35;google_apis;x86_64" -d pixel_6 -p "$ANDROID_AVD_HOME/preview.avd"
+          # Newer emulators and older avdmanager versions can resolve different config directories.
+          test -s "$ANDROID_AVD_HOME/preview.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/preview.avd" > "$ANDROID_AVD_HOME/preview.ini"
+          # Keep test data small enough for the two-core GitHub runner.
+          sed -i '/^disk\.dataPartition\.size[[:space:]]*=/d' "$ANDROID_AVD_HOME/preview.avd/config.ini"
+          printf '\ndisk.dataPartition.size=2048M\n' >> "$ANDROID_AVD_HOME/preview.avd/config.ini"
+          df -h "$ANDROID_AVD_HOME"
+          emulator -list-avds | grep -Fx preview
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          adb start-server
+          emulator -avd preview -partition-size 2048 -cores 2 -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..120}; do
+            if ! kill -0 "$pid"; then tail -60 "$RUNNER_TEMP/emulator.log"; exit 1; fi
+            if adb -e shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 2
+          done
+          adb -e shell getprop sys.boot_completed | grep -q 1
+          adb -e shell wm dismiss-keyguard
+          adb -e shell settings put global window_animation_scale 0
+          adb -e shell settings put global transition_animation_scale 0
+          adb -e shell settings put global animator_duration_scale 0
+          adb -e shell input keyevent 82
+          python3 scripts/smoke.py || { adb -e logcat -d -b crash -t 60; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-15-screens
+          path: screenshots/*.png
+          if-no-files-found: warn

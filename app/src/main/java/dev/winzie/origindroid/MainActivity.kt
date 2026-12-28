@@ -1,0 +1,227 @@
+package dev.winzie.origindroid
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
+            MaterialTheme(colorScheme = colors) { App() }
+        }
+    }
+}
+
+@Composable
+private fun Panel(title: String, body: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            body()
+        }
+    }
+}
+
+@Composable
+private fun DeviceCard(report: List<Pair<String, String>>) {
+    val context = LocalContext.current
+    Column(
+        Modifier.fillMaxWidth().background(
+            Brush.linearGradient(listOf(Color(0xFF263474), Color(0xFF3F58BA))), RoundedCornerShape(26.dp)
+        ).padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("HOST DEVICE", color = Color(0xFFABF5E1), style = MaterialTheme.typography.labelMedium)
+        Text(report.first().second, color = Color.White, style = MaterialTheme.typography.headlineSmall)
+        Text("Android ${Build.VERSION.RELEASE}   ·   API ${Build.VERSION.SDK_INT}", color = Color.White)
+        Button(
+            onClick = {
+                val text = report.joinToString("\n", prefix = "OriginDroid • Host report\n") { "${it.first}: ${it.second}" }
+                context.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("OriginDroid report", text))
+                if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Report copied", Toast.LENGTH_SHORT).show()
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF263474))
+        ) { Text("Copy device report") }
+    }
+}
+
+@Composable
+private fun App() {
+    val context = LocalContext.current
+    val store = remember { Containers(context) }
+    val report = remember { deviceReport(context) }
+    val scope = rememberCoroutineScope()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
+    var firmware by remember { mutableStateOf<Firmware?>(null) }
+    var pendingDelete by remember { mutableStateOf<Container?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    val runtime: ContainerRuntime = NoRuntime
+    val tabs = listOf("Device", "Firmware", "Containers")
+    val icons = listOf(R.drawable.ic_device, R.drawable.ic_firmware, R.drawable.ic_containers)
+
+    LaunchedEffect(store) { containers = withContext(Dispatchers.IO) { store.list() } }
+
+    fun changeRecords(action: () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                containers = withContext(Dispatchers.IO) { action(); store.list() }
+                firmware = null
+                tab = 2
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                snackbar.showSnackbar("Can’t update saved records. Check available storage.")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        firmware = null
+        busy = true
+        scope.launch {
+            try {
+                firmware = withContext(Dispatchers.IO) { inspect(context, uri) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                snackbar.showSnackbar("Can’t preview that file. Try a local, unencrypted package.")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    pendingDelete?.let { record ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Remove this record?") },
+            text = { Text("The original file will stay on your device.") },
+            confirmButton = { TextButton(onClick = {
+                pendingDelete = null
+                changeRecords { store.delete(record.id) }
+            }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
+        )
+    }
+
+    Scaffold(snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
+        NavigationBar {
+            tabs.forEachIndexed { i, label ->
+                NavigationBarItem(selected = tab == i, onClick = { tab = i },
+                    label = { Text(label) }, icon = { Icon(painterResource(icons[i]), null) })
+            }
+        }
+    }) { padding ->
+        key(tab) {
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
+                    Text("OriginDroid  /  Preview", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(tabs[tab], style = MaterialTheme.typography.displaySmall)
+                }
+                when (tab) {
+                    0 -> {
+                        item { DeviceCard(report) }
+                        item {
+                            Panel("Host details") {
+                                report.drop(2).forEach { (name, value) ->
+                                    HorizontalDivider()
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(name, Modifier.weight(0.43f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(value, Modifier.weight(0.57f), textAlign = TextAlign.End)
+                                    }
+                                }
+                            }
+                        }
+                        item { Text("The target is OriginOS 5 on ARM64. This report describes your phone. Guest boot support is untested.") }
+                    }
+                    1 -> {
+                        item {
+                            Panel("Inspect a local file") {
+                                Text("Select an OTA ZIP, payload.bin or partition image. The app reads a limited preview and leaves your file unchanged.")
+                                Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Choose firmware file") }
+                                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
+                        }
+                        firmware?.let { f ->
+                            item {
+                                Panel(f.name) {
+                                    Text(f.preview.format + if (f.size >= 0) " • ${f.size / 1_048_576} MiB" else "")
+                                    f.preview.details.forEach { Text(it) }
+                                    if (f.preview.recognised) {
+                                        Text("Headers alone can’t confirm authenticity or boot support. Only the name and format will be saved.")
+                                        Button(onClick = { changeRecords { store.create(f) } }, enabled = !busy) {
+                                            Text("Save container record")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        item { Text(runtime.blocker.orEmpty()) }
+                        if (containers.isEmpty()) item {
+                            Panel("No saved containers") {
+                                Text("Choose a file to preview its format and save a record.")
+                                OutlinedButton(onClick = { tab = 1 }) { Text("Inspect firmware") }
+                            }
+                        }
+                        items(containers, key = { it.id }) { record ->
+                            Panel(record.name) {
+                                Text(record.format)
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Button(onClick = { runtime.start(store.dir(record.id)) }, enabled = runtime.blocker == null) { Text("Start") }
+                                    TextButton(onClick = { pendingDelete = record }, enabled = !busy) { Text("Remove") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
