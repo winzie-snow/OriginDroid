@@ -6,7 +6,7 @@ Research goal: run OriginOS 5 (Android 15, API 35, ARM64) inside a normal Androi
 
 ## Android preview
 
-Download the **OriginDroid-debug** artifact from a successful [Debug APK workflow](../../actions/workflows/android.yml). Extract the ZIP and open the debug APK on a test phone. Each CI run may use a different debug signing key.
+Download the **OriginDroid-debug** artifact from a successful [Debug APK workflow](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml). Extract the ZIP and open the debug APK on a test phone. Each CI run may use a different debug signing key.
 
 - **Device** shows Android version, ABI, chip, kernel, memory, storage and display. Copy the report to review it before sharing. No device serial, account, file path or network identifier is collected.
 - **Firmware** previews a local A/B OTA ZIP, a v2 payload.bin or a partition image. ZIP previews stop at the first recognised payload or image, 200 entries or 2 MiB of compressed or decoded data. Later entries may be absent. The system picker grants temporary access to the selected file.

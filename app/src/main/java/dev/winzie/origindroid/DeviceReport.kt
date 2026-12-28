@@ -29,7 +29,7 @@ fun deviceReport(context: Context): List<Pair<String, String>> = buildList {
         add("OpenGL ES" to manager.deviceConfigurationInfo.glEsVersion)
     }
     add("Free app storage" to gib(StatFs(context.filesDir.path).availableBytes))
-    context.display?.supportedModes?.maxOfOrNull { it.refreshRate }?.let {
+    context.display.supportedModes.maxOfOrNull { it.refreshRate }?.let {
         add("Peak display rate" to String.format(Locale.US, "%.0f Hz", it))
     }
 }

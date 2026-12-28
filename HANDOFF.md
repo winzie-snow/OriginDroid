@@ -4,7 +4,7 @@
 
 The host is a Meizu Lucky 08, Android 15. The intended guest is Vivo OriginOS 5, Android 15 ARM64. Track both versions separately.
 
-Claude supplied the Compose project as an offline ZIP. Its initial import on `feat/android-probe` at `6fb8ea5` built in [Actions](https://github.com/winzie-snow/OriginDroid/actions/runs/52342914599). The Python diagnostics suite also passed. The branch keeps the original Python tool and incorporates Claude’s handoff here.
+Claude supplied the Compose project as an offline ZIP. Its initial import on `feat/android-probe` at `6fb8ea5` built in [Actions](https://github.com/winzie-snow/OriginDroid/actions/runs/52342914599). The Python diagnostics suite also passed. The integrated ARM64 app at `5f90fcc` passed the [unit tests, signature and JNI checks](https://github.com/winzie-snow/OriginDroid/actions/runs/52343944598). The branch keeps the original Python tool and incorporates Claude’s handoff here.
 
 - The app provides read-only host facts, a local file preview and metadata-only container records. Use **Device → Copy device report** for initial hardware checks. Review the report locally before sharing it.
 - Integration changes replace active syscall and executable-memory probes with read-only kernel and page size checks, avoid persistent file grants, cap ZIP processing and add a removal confirmation. The JNI library is independent of the future runtime.

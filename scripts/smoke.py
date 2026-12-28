@@ -15,15 +15,20 @@ def adb(*args):
 
 
 def snapshot(page, required):
-    for _ in range(5):
+    labels = set()
+    for _ in range(6):
         time.sleep(1)
-        adb('shell', 'uiautomator', 'dump', '/data/local/tmp/origin.xml')
-        tree = ElementTree.fromstring(adb('exec-out', 'cat', '/data/local/tmp/origin.xml'))
+        try:
+            adb('shell', 'uiautomator', 'dump', '/data/local/tmp/origin.xml')
+            tree = ElementTree.fromstring(adb('exec-out', 'cat', '/data/local/tmp/origin.xml'))
+        except (subprocess.CalledProcessError, ElementTree.ParseError):
+            continue
         labels = {n.get('text') for n in tree.iter('node')}
         if set(required) <= labels:
             (SCREENSHOTS / (page + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
             print('Verified', page, required, flush=True)
             return tree
+    (SCREENSHOTS / (page + '-failed.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
     raise AssertionError(f'Missing labels on {page}: {set(required) - labels}. Visible: {labels}')
 
 
