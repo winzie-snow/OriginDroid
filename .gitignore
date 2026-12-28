@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.zip
+*.bin
+*.img
+*.vrom
+*.apk
+*.jks
+*.keystore
+*.log
+.env*
+local.properties
+.gradle/
+build/
+firmware/
+reports/
