@@ -1,0 +1,40 @@
+name: Full-size Android 13 import check
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/native-runtime]
+    paths: [.github/workflows/check-import.yml]
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { cache-read-only: true }
+      - run: bash scripts/prepare-engine.sh
+      - name: Recreate the pinned PR 2 package on temporary storage
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --retry 2 -fsSL https://raw.githubusercontent.com/winzie-snow/OriginDroid/af9bf10687770249e5c77af05dc282c8de368b1f/tools/prepare_waydroid13.py -o way13.py
+          echo '047122fdc27563dcfdb6d76bdfee5ce7990b642e9949e71fc1d4709a7b743bb9  way13.py' | sha256sum -c -
+          python3 way13.py --dir "$RUNNER_TEMP/guest"
+      - name: Run the Android app importer on the JVM without launching a guest
+        run: |
+          export ORIGIN_TEST_VROM="$RUNNER_TEMP/guest/Waydroid-13-arm64-only.vrom"
+          test -s "$ORIGIN_TEST_VROM"
+          ./gradlew :app:testDebugUnitTest --tests '*RuntimeTest.whenProvidedImportFullSizeBaseline' --rerun-tasks --max-workers=2 --console=plain
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          root = ET.parse("app/build/test-results/testDebugUnitTest/TEST-dev.winzie.origindroid.RuntimeTest.xml").getroot()
+          assert root.get("tests") == "1" and root.get("skipped") == "0"
+          print("Full Android 13 import passed. No guest was started.")
+          PY
+      - if: always()
+        run: rm -rf -- "$RUNNER_TEMP/guest"

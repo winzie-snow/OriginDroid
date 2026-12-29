@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.winzie.origindroid
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class RuntimeTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private fun fixture(extra: String? = null, badHash: Boolean = false, abi: String = "arm64-v8a",
+                        ext: Boolean = true, api: Int = 33): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        val hashes = JSONObject()
+        ZipOutputStream(bytes).use { zip ->
+            fun write(name: String, data: ByteArray) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(data)
+                zip.closeEntry()
+            }
+            for (name in listOf("system.img", "vendor.img")) {
+                val data = ByteArray(4096)
+                if (ext) { data[1080] = 0x53; data[1081] = 0xef.toByte() }
+                data[1400] = name.first().code.toByte()
+                val digest = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+                hashes.put(name, if (badHash && name == "vendor.img") "a".repeat(64) else digest)
+                write(name, data)
+            }
+            if (extra != null) write(extra, byteArrayOf(7))
+            val meta = """{"kind":"waydroid","apiLevel":$api,"androidVersion":"13","supportedAbis":["$abi"],"has32BitSupport":false,"sha256":$hashes}"""
+            write("manifest.json", meta.toByteArray())
+        }
+        return bytes.toByteArray()
+    }
+
+    @Test fun commitsOnceAndKeepsSource() {
+        val store = Vrom(tmp.root)
+        val original = tmp.newFile("source.vrom").apply { writeBytes(fixture()) }
+        val bytes = original.readBytes()
+        original.inputStream().use { store.install(it) {} }
+        assertTrue(store.ready())
+        assertEquals(3, store.guest.listFiles()!!.size)
+        assertArrayEquals(bytes, original.readBytes())
+        assertThrows(IllegalArgumentException::class.java) { store.install(bytes.inputStream()) {} }
+        assertTrue(store.ready())
+    }
+
+    @Test fun invalidGuestsNeverBecomeRunnable() {
+        val store = Vrom(tmp.root)
+        for (bad in listOf(fixture("ramdisk.img"), fixture("../escape"), fixture(abi = "x86_64"),
+            fixture(badHash = true), fixture(ext = false), fixture(api = 35), fixture().copyOf(100))) {
+            assertThrows(Exception::class.java) { store.install(bad.inputStream()) {} }
+            assertFalse(store.ready())
+            for (path in listOf("guest13", "importing", "escape")) assertFalse(File(tmp.root, path).exists())
+        }
+    }
+
+    @Test fun whenProvidedImportFullSizeBaseline() {
+        val path = System.getenv("ORIGIN_TEST_VROM")
+        assumeTrue(!path.isNullOrBlank())
+        val source = File(requireNotNull(path))
+        val store = Vrom(tmp.root)
+        source.inputStream().use { store.install(it) {} }
+        assertTrue(store.ready())
+        assertEquals(1633239040L, File(store.guest, "system.img").length())
+        assertEquals(235610112L, File(store.guest, "vendor.img").length())
+    }
+
+    @Test fun keepsEarliestAbortAcrossLogRotation() {
+        val reports = File(tmp.root, "reports")
+        val boot = BootReport(tmp.root, reports, "test host")
+        fun guest(name: String, text: String) = File(tmp.root, "rootless/$name").apply {
+            parentFile!!.mkdirs()
+            writeText(text)
+        }
+        guest("rootfs/dev/kmsg", "<3>init: failed to set task profiles")
+        assertTrue(boot.snapshot().contains("No explicit abort reason"))
+        assertFalse(boot.sawAbort)
+        guest("rootfs/dev/kmsg", "<6>init: Service 'zygote' (pid 9191) received signal 6\u0000onrestart")
+        val stream = guest("run/origin.log", "F zygote64: Check failed: test-only\nDEBUG: Abort message: test abort")
+        guest("data/tombstones/tombstone_01", "Cmdline: zygote64\nAbort message: test tombstone\n #00 pc 00 libart.so")
+        val first = boot.snapshot()
+        assertTrue(boot.sawAbort)
+        assertTrue(first.contains("test tombstone"))
+        stream.writeText("another line\n".repeat(12000))
+        val after = boot.snapshot()
+        assertTrue(after.contains("test-only"))
+        assertTrue(after.contains("test abort"))
+        assertEquals(after, File(reports, "OriginDroid-boot.txt").readText())
+    }
+
+    @Test fun excludesOldSymlinkedAndIdentifyingData() {
+        val reports = File(tmp.root, "reports")
+        val boot = BootReport(tmp.root, reports, "test host")
+        val run = File(tmp.root, "rootless/run").apply { mkdirs() }
+        File(run, "origin.log.1").apply {
+            writeText("Abort message: stale")
+            setLastModified(1000)
+        }
+        val other = tmp.newFile("other").apply { writeText("Abort message: unrelated") }
+        java.nio.file.Files.createSymbolicLink(File(run, "origin.log").toPath(), other.toPath())
+        boot.event("test@example.org 192.168.1.120 /data/user/0/private/path authorization bearer abc123")
+        val log = boot.snapshot()
+        for (id in listOf("stale", "unrelated", "example.org", "192.168", "private/path", "abc123")) {
+            assertFalse(id, log.contains(id))
+        }
+    }
+
+    @Test fun normalizesMultipleTouchPointsAndRejectsInvalidInput() {
+        val points = listOf(Point(3, -0.2f, 1.1f), Point(8, 0.5f, 0.7f))
+        assertEquals("touch 5 1 2 3 0.0 1.0 8 0.5 0.7", touchLine(5, 1, points))
+        assertNull(touchLine(1, 3, points))
+        assertNull(touchLine(2, 0, listOf(Point(1, Float.NaN, 0f))))
+        assertNull(touchLine(0, 0, emptyList()))
+    }
+}
