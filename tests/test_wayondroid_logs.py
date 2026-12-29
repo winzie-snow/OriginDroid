@@ -41,3 +41,77 @@ class LogTests(unittest.TestCase):
         for call in shell.call_args_list[1:]:
             self.assertEqual(call.args[:2], ("run-as", logs.PACKAGE))
             self.assertIn(call.args[2], ("id", "ls", "tail"))
+
+    @patch.object(logs, "shell")
+    def test_live_capture_uses_only_guest_logcat(self, shell):
+        install = "/data/app/~~stub==/" + logs.PACKAGE + "-abc_DEF-123=="
+        shell.side_effect = [
+            "2000", "10432", INSTANCE, "system.img\nvendor.img",
+            "package:" + install + "/base.apk",
+            "exit=0\n12-29 02:01:04.001 77 77 F DEBUG : Abort message: 'sample assertion'",
+            "exit=0\n12-29 02:01:04.002 54 54 F libc : Fatal signal 6 (SIGABRT)",
+            RuntimeError("no tombstones"), "init: Service 'zygote' (pid 54) received signal 6\0",
+        ]
+        report = logs.zygote_report()
+        for text in ["sample assertion", "SIGABRT", "received signal 6"]:
+            self.assertIn(text, report)
+        self.assertNotIn(INSTANCE, report)
+        calls = [c.args for c in shell.call_args_list if "/system/bin/logcat" in c.args]
+        self.assertEqual(len(calls), 2)
+        for command in calls:
+            self.assertEqual(command[:9], (
+                "run-as", logs.PACKAGE, install + "/lib/arm64/libvine_helper.so", "--send",
+                "files/rootless.sock", "exec", INSTANCE, "8000", "/system/bin/logcat"))
+            self.assertIn("-d", command)
+            self.assertIn("-t", command)
+        self.assertIn("crash", calls[0])
+        self.assertIn("system", calls[1])
+        self.assertTrue(all(c.args[0] in ("id", "pm", "run-as") for c in shell.call_args_list))
+
+    @patch.object(logs, "shell")
+    def test_stopped_instance_falls_back_to_saved_zygote_only(self, shell):
+        shell.side_effect = [
+            "2000", "10432", INSTANCE, "system.img",
+            "package:/data/app/" + logs.PACKAGE + "-stub/base.apk",
+            RuntimeError("stopped"), "exit=-1\n",
+            "tombstone_02.pb\n../bad\ntombstone_02\ntombstone_01",
+            "Cmdline: different\nAbort message: wrong process",
+            "Cmdline: zygote64\nAbort message: test@example.com\nmemory map dump",
+            RuntimeError("no kmsg"),
+        ]
+        report = logs.zygote_report()
+        self.assertIn("earlier attempt", report)
+        self.assertIn("Abort message: [email]", report)
+        for value in ["wrong process", "memory map dump", "test@example.com"]:
+            self.assertNotIn(value, report)
+        for call in shell.call_args_list:
+            self.assertNotIn("../bad", str(call))
+
+    @patch.object(logs, "shell")
+    def test_reject_unexpected_package_paths(self, shell):
+        for folder in ["/data/local/tmp", "/data/app/other-app", "/data/app/" + logs.PACKAGE + "-x;test"]:
+            shell.return_value = "package:" + folder + "/base.apk"
+            with self.assertRaises(RuntimeError):
+                logs.arm64_helper()
+
+    def test_preserves_reason_before_long_thread_dump(self):
+        sample = [
+            "12-29 02:01:04.001 2 2 W init: unrelated",
+            "12-29 02:01:04.005 3 3 E art: early cause",
+            "12-29 02:01:04.010 3 3 F art: Check failed: condition",
+        ] + ["12-29 02:01:04.011 3 3 F art: thread dump"] * 300
+        lines = logs.crash_lines(sample)
+        self.assertIn(sample[1], lines)
+        self.assertIn(sample[2], lines)
+        self.assertNotIn(sample[0], lines)
+        self.assertLess(len(lines), 30)
+
+    @patch.object(logs.subprocess, "run")
+    @patch("builtins.input", side_effect=["43210", "54321"])
+    def test_termux_only_pairs_to_local_ports(self, prompt, run):
+        self.assertEqual(logs.connect_phone(), ("-s", "127.0.0.1:54321"))
+        self.assertEqual(run.call_args_list[0].args[0], ["adb", "pair", "127.0.0.1:43210"])
+        self.assertEqual(run.call_args_list[1].args[0], ["adb", "connect", "127.0.0.1:54321"])
+        for invalid in ["0", "65536", "123456", "-1", "192.0.2.4:5000", "", "a"]:
+            with self.assertRaises(ValueError):
+                logs.loopback(invalid)
