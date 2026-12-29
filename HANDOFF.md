@@ -1,3 +1,12 @@
+# Native Android 13 baseline · 2026-12-29
+
+**Next step is the first Meizu launch.** Follow the [phone test and evidence checklist](docs/wayondroid.md). [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) stays separate and unmerged for the owner's preview tests. Keep OriginDroid Start disabled. Its saved ZIP record is metadata only.
+
+- `research/runtime` builds [Wayondroid at 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c) unchanged as a separate debug app. Only the ARM64-only Waydroid guest without a ramdisk qualifies. Use the rootless helper and software rendering. Reject any root or emulation path. No third-party runtime code has been imported. Ask the owner before reusing GPL-3.0 code.
+- [Build and signature checks](https://github.com/winzie-snow/OriginDroid/actions/runs/52434497385) passed. [Image preparation](https://github.com/winzie-snow/OriginDroid/actions/runs/52435018748) verified both real LineageOS 20 ZIPs and the locally packaged images. The other tests use synthetic input or mocked ADB. No guest ran in CI or an emulator.
+- The owner supplied the Lucky 08 host report (Android 15, API 35, ARM64, 4 KiB pages). The report confirms host facts only. **First failed guest stage remains unknown.** Collect diagnostics before a retry, record the last confirmed event and first reproducible error, then address one blocker.
+- Require a real Android 13 boot, visible launcher, working touch and clean stop before planning generic Android 15. Defer all OriginOS work until that later milestone. Keep firmware, keys and raw logs private.
+
 # Project handoff
 
 The only working component is OriginDroid.py. The Android host probe needs real-device validation. The guest target is OriginOS 5, and the host is Android 15. Track these versions separately.

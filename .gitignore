@@ -7,14 +7,12 @@ __pycache__/
 *.apk
 *.jks
 *.keystore
+*.part
 *.log
+phone-output/
 .env*
 local.properties
 .gradle/
 build/
 firmware/
 reports/
-
-# Local downloads and private phone captures
-*.part
-phone-output/
