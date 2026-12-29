@@ -2,6 +2,7 @@ package dev.winzie.origindroid
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -32,6 +33,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -88,9 +92,13 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test06")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test07")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
+    var selected by remember { mutableStateOf<Uri?>(null) }
+    var checkJob by remember { mutableStateOf<Job?>(null) }
+    val checkStatus = remember { MutableStateFlow("") }
+    val status by checkStatus.collectAsState()
     var pendingDelete by remember { mutableStateOf<Container?>(null) }
     var busy by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
@@ -98,8 +106,8 @@ private fun App(model: GuestModel) {
     var screen by rememberSaveable { mutableStateOf(false) }
     var reviewing by remember { mutableStateOf(false) }
     val view = LocalView.current
-    DisposableEffect(guest.active, guest.stage == Stage.IMPORTING) {
-        view.keepScreenOn = guest.active || guest.stage == Stage.IMPORTING
+    DisposableEffect(guest.active, guest.stage == Stage.IMPORTING, checkJob != null) {
+        view.keepScreenOn = guest.active || guest.stage == Stage.IMPORTING || checkJob != null
         onDispose { view.keepScreenOn = false }
     }
     LaunchedEffect(guest.active) { if (!guest.active) screen = false }
@@ -127,8 +135,33 @@ private fun App(model: GuestModel) {
         }
     }
 
+    fun checkImages(document: Uri) {
+        if (busy) return
+        busy = true
+        checkStatus.value = "Reading the selected file…"
+        checkJob = scope.launch {
+            try {
+                val checked = withContext(Dispatchers.IO) {
+                    inspect(context, document) { message ->
+                        ensureActive()
+                        checkStatus.value = message
+                    }
+                }
+                firmware = checked
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                snackbar.showSnackbar("Couldn’t check the images. Select the local ZIP again.")
+            } finally {
+                checkJob = null
+                busy = false
+            }
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        selected = uri
         firmware = null
         busy = true
         scope.launch {
@@ -203,6 +236,15 @@ private fun App(model: GuestModel) {
                                 Text("Select an OTA ZIP, payload.bin or partition image. The app reads a limited preview and leaves your file unchanged.")
                                 Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Choose firmware file") }
                                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (checkJob != null) {
+                                    Text(status)
+                                    TextButton(onClick = { checkJob?.cancel() }) { Text("Cancel check") }
+                                } else if (firmware?.preview?.canVerify == true && selected != null) {
+                                    Text("Optional offline check. Reads the supported images and compares their hashes. It can take several minutes. No images are saved.")
+                                    OutlinedButton(onClick = { selected?.let { checkImages(it) } }, enabled = !busy) {
+                                        Text("Check image hashes")
+                                    }
+                                }
                             }
                         }
                         firmware?.let { f ->
@@ -211,7 +253,7 @@ private fun App(model: GuestModel) {
                                     Text(f.preview.format + if (f.size >= 0) " • ${f.size / 1_048_576} MiB" else "")
                                     if (f.preview.details.isNotEmpty()) {
                                         Text(f.preview.details.joinToString("\n"))
-                                        TextButton(onClick = {
+                                        TextButton(enabled = !busy, onClick = {
                                             val text = f.preview.details.joinToString("\n")
                                             context.getSystemService(ClipboardManager::class.java)
                                                 ?.setPrimaryClip(ClipData.newPlainText("Firmware preview", text))

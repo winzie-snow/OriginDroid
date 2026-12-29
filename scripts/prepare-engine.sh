@@ -14,3 +14,16 @@ git -C "$dest" diff --exit-code HEAD
 cmp LICENSE "$dest/LICENSE"
 cmp notices/TAWC-MIT.txt "$dest/tawcroot/LICENSE.MIT"
 echo "Verified Wayondroid $pin"
+
+# Only the read-only inspector uses the Zstandard decoder.
+zpin=f8745da6ff1ad1e7bab384bd1f9d742439278e99
+zdir=third_party/zstd
+if [[ ! -e "$zdir" ]]; then
+  git init -q "$zdir"
+  git -C "$zdir" fetch --depth=1 https://github.com/meta/zstd.git "$zpin"
+  git -C "$zdir" checkout -q --detach FETCH_HEAD
+fi
+test "$(git -C "$zdir" rev-parse HEAD)" = "$zpin"
+git -C "$zdir" diff --exit-code HEAD
+cmp notices/ZSTD-BSD.txt "$zdir/LICENSE"
+echo "Verified Zstandard $zpin"

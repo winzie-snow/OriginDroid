@@ -30,3 +30,4 @@ screenshots/
 *.vmdk
 *.qcow2
 /phone-output/
+/third_party/zstd/

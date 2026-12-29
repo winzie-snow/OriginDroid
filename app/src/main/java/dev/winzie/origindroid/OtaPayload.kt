@@ -9,7 +9,7 @@ internal const val MAX_MANIFEST = 32 * 1024 * 1024
 
 // Walk only the needed fields of AOSP ota_metadata.proto and update_metadata.proto.
 // Nested messages are bounded views of the same buffer. No recursion through unknown fields.
-private class Wire(val data: ByteBuffer) {
+internal class Wire(val data: ByteBuffer) {
     fun number(): Long {
         var value = 0L
         for (shift in 0..63 step 7) {
@@ -32,7 +32,7 @@ private class Wire(val data: ByteBuffer) {
 
     fun text(): String {
         val part = message().data
-        require(part.remaining() in 1..1024)
+        require(part.remaining() in 0..1024)
         return Charsets.UTF_8.decode(part).toString()
     }
 
@@ -105,108 +105,15 @@ internal fun textMetadata(bytes: ByteArray): Map<String, String> {
     return cleanMetadata(values)
 }
 
-private val validName = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}")
-private val core = listOf("system", "system_ext", "product", "vendor", "odm")
 private val x100 = Regex("""(?i)(?<![a-z0-9])(?:V2309A|PD2309)(?![a-z0-9])""")
 
-private class Payload {
-    val parts = linkedMapOf<String, Long?>()
-    var minor = 0L
-    var partial = false
-    var old = false
-    var incomplete = false
-    val formats = sortedSetOf<Int>()
-
-    private fun operation(op: Wire) {
-        var type: Int? = null
-        op.fields { tag ->
-            if (tag == 8) {
-                require(type == null)
-                type = op.number().also { require(it in 0..65535L) }.toInt()
-            }
-            tag == 8
-        }
-        val kind = requireNotNull(type)
-        when (kind) {
-            0, 1, 6, 7, 8 -> formats.add(kind)
-            2, 3, 4, 5, in 9..13 -> old = true
-            else -> incomplete = true
-        }
-    }
-
-    private fun partition(p: Wire) {
-        var name: String? = null
-        var size: Long? = null
-        var operations = 0
-        p.fields { tag ->
-            when (tag) {
-                10 -> {
-                    require(name == null)
-                    name = p.text()
-                }
-                50 -> { old = true; p.message() }
-                58 -> {
-                    val info = p.message()
-                    info.fields { field ->
-                        if (field == 8) size = info.number().also { require(it >= 0 && size == null) }
-                        field == 8
-                    }
-                }
-                66 -> { operation(p.message()); operations++ }
-                else -> return@fields false
-            }
-            true
-        }
-        val label = requireNotNull(name)
-        require(validName.matches(label) && label !in parts && parts.size < 512)
-        if (size == null || operations == 0) incomplete = true
-        parts[label] = size
-    }
-
-    fun read(bytes: ByteArray) {
-        val manifest = Wire(ByteBuffer.wrap(bytes))
-        manifest.fields { tag ->
-            when (tag) {
-                96 -> minor = maxOf(minor, manifest.number().also { require(it in 0..0xffffffffL) })
-                106 -> partition(manifest.message())
-                128 -> if (manifest.number() != 0L) partial = true
-                else -> return@fields false
-            }
-            true
-        }
-        require(parts.isNotEmpty())
-    }
-
-    fun details(base: Boolean) = buildList {
-        val delta = old || minor != 0L || base
-        add(when {
-            partial && delta -> "Partial update with incremental indicators. Check the base build."
-            partial -> "Partial update. Only some partitions are included."
-            delta -> "Likely incremental update. A previous build may be required."
-            incomplete -> "Full or incremental unknown. Incomplete or unfamiliar operations."
-            else -> "Looks like a full payload. No previous image reference found."
-        })
-        add("Partitions (${parts.size}) • payload minor version $minor")
-        for (name in core) {
-            if (name in parts) {
-                val size = parts[name]?.let { "$it bytes" } ?: "size unavailable"
-                add("$name · $size")
-            }
-        }
-        val missing = core.take(4).filterNot(parts::containsKey)
-        if (missing.isNotEmpty()) add("No separate entry for ${missing.joinToString()}. Check for merged content.")
-        val other = (parts.keys - core.toSet()).sorted()
-        if (other.isNotEmpty()) add("Other partitions • ${other.joinToString()}")
-        val names = mapOf(0 to "raw", 1 to "bzip2", 6 to "zero", 7 to "discard", 8 to "xz")
-        if (formats.isNotEmpty()) add("Write formats • ${formats.joinToString { names.getValue(it) }}")
-    }
-}
-
-internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<String, String>, zip: Boolean): Inspection {
+internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<String, String>, zip: Boolean,
+                            location: OtaFile? = null, progress: ((String) -> Unit)? = null): Inspection {
     val input = DataInputStream(source)
     val format = if (zip) "ZIP package" else "Android OTA payload v2"
     if (length < 24 || input.readInt() != 0x43724155 || input.readLong() != 2L)
         return Inspection("Unrecognised payload", false, listOf("No standard Android OTA v2 header."))
+    var canVerify = false
     val details = buildList {
         if (zip) add("payload.bin • Android OTA payload v2")
         val device = metadata["pre-device"] ?: metadata["post-device"]
@@ -245,12 +152,15 @@ internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<Str
                 input.readFully(data)
                 val payload = Payload()
                 payload.read(data)
-                addAll(payload.details(base))
+                val start = 24L + size + signature
+                canVerify = payload.report(base, location, start, length - start, progress, this)
+            } catch (cancel: java.util.concurrent.CancellationException) {
+                throw cancel
             } catch (_: Exception) {
                 add("Cannot read this manifest. Partitions and update type unknown.")
             }
         }
-        add("Read-only preview. File integrity and boot support are unverified.")
+        add("Read-only. These checks cannot authenticate the ZIP or prove boot support.")
     }
-    return Inspection(format, true, details)
+    return Inspection(format, true, details, canVerify)
 }

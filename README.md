@@ -6,7 +6,7 @@ It runs guest ARM64 instructions directly on the host CPU, inside the ordinary a
 
 ## Try it on the phone
 
-1. Keep the original .vrom and any reports outside app storage. The 0.6 debug build installs as **OriginDroid Test** alongside 0.5. Keep 0.5 for the existing guest. For an OTA inspection alone, skip the container steps and use [Check an OTA](#check-an-ota-in-06). A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
+1. Keep the original .vrom and any reports outside app storage. The 0.7 debug build installs as **OriginDroid Test 0.7** alongside 0.5 and 0.6. Keep 0.5 for the existing guest. For an OTA inspection alone, skip the container steps and use [Check an OTA](#check-an-ota-in-07). A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
 2. Open **OriginDroid → Containers → Import .vrom → Choose .vrom**. Pick your trusted `Waydroid-13-arm64-only.vrom` from Downloads. Import creates one private container and leaves the original alone. Allow roughly 12 GB free for import, extraction and guest data.
 3. Tap **Start** and stay in the app. Initial extraction and compilation can take several minutes. The guest init timeout is 15 minutes after preparation. The animation and the Android completion signal are separate from a usable home screen.
 4. If Zygote aborts, wait about 10 seconds for the extra sample. Tap **Share logs**, review the text, then tap **Share logs** to choose a destination. The latest report is available from Containers after the guest stops. Share it before the next Start replaces it.
@@ -14,15 +14,17 @@ It runs guest ARM64 instructions directly on the host CPU, inside the ordinary a
 
 The guest shares the app's permissions. Use a trusted, non-sensitive test image. Checksums from the archive detect accidental corruption. They do not authenticate its publisher. The log filter is best effort. Review reports privately before sharing. No automatic uploads or network permission are needed.
 
-The 0.5 runtime uses `dev.winzie.origindroid.runtime`. The 0.6 test APK uses `dev.winzie.origindroid.runtime.test06` with separate storage. Each is self-contained. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
+The 0.5 runtime uses `dev.winzie.origindroid.runtime`. The 0.7 test APK uses `dev.winzie.origindroid.runtime.test07` with separate storage. Each is self-contained. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
 
 ## Supported input
 
 A no-ramdisk Waydroid ZIP with exactly `manifest.json`, raw ext `system.img` and `vendor.img`. The manifest must declare Android 13, API 33, ARM64 only, and SHA-256 for each image. See the [tested package and previous device results](docs/wayondroid-baseline.md).
 
-## Check an OTA in 0.6
+## Check an OTA in 0.7
 
-Open **OriginDroid Test → Firmware → Choose firmware file** on the original local ZIP or payload.bin. **Copy preview** copies the displayed details without the file or its location. Review before sharing. No guest import or Start is needed. Keep the working Android 13 install. Uninstalling to change signing keys erases its private container.
+Open **OriginDroid Test 0.7 → Firmware → Choose firmware file** on the original local ZIP or payload.bin. **Copy preview** copies the displayed details without the file or its location. Review before sharing. No guest import or Start is needed. Keep the working Android 13 install. Uninstalling to change signing keys erases its private container.
+
+If **Check image hashes** appears, the app can read supported images in memory and compare each with its declared SHA-256. The optional pass may take several minutes. Cancel at any time. No image files are written. The [0.7 notes](HANDOFF.md#07--check-the-five-android-images-offline) explain limits and the distinction between integrity and authenticity.
 
 For a seekable Android OTA v2 ZIP, the app reads the ZIP or ZIP64 index, available Android metadata and the bounded payload manifest. It reports device and build identifiers, Android version, update type indicators and partitions when available. Android 15 alone cannot establish OriginOS 5. A streaming provider may allow only the original header preview. Saving a record keeps only the name and format. This does not install, flash or boot the firmware.
 
@@ -30,7 +32,7 @@ For a seekable Android OTA v2 ZIP, the app reads the ZIP or ZIP64 index, availab
 
 Use a Linux development machine with JDK 17, Android SDK 37, NDK 28.2.13676358, CMake 3.22.1, Git, GNU patch, C11 and C++17 compilers and Python 3.10+. The APK targets Android 15, API 35, with minSdk 31. Gradle is pinned by the wrapper.
 
-For a Git checkout, run `bash scripts/prepare-engine.sh` to fetch and verify the exact engine revision. The supplied `OriginDroid-source.zip` already contains the pinned sources and `REVISIONS.txt`. Skip the fetch when using that ZIP. Run the following in the project root on the development machine.
+For a Git checkout, run `bash scripts/prepare-engine.sh` to fetch and verify the exact engine and decoder revisions. The supplied `OriginDroid-source.zip` already contains the pinned Wayondroid and Zstandard decoder sources and `REVISIONS.txt`. Skip the fetch when using that ZIP. Run the following in the project root on the development machine.
 
 ```sh
 python -m unittest discover -s tests -v

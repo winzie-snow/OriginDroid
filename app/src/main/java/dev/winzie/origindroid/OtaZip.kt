@@ -143,11 +143,12 @@ private fun <T> FileChannel.readMember(entry: Member, upper: Long, cap: Int, par
     }
 }
 
-internal fun inspectSeekable(file: FileChannel): Inspection? {
+internal fun inspectSeekable(file: FileChannel, progress: ((String) -> Unit)? = null): Inspection? {
     if (file.size() < 24) return null
     val magic = file.block(0, 4).getInt(0)
     if (magic == 0x55417243) {
-        return inspectPayload(Window(file, 0L, file.size()), file.size(), emptyMap(), false)
+        return inspectPayload(Window(file, 0L, file.size()), file.size(), emptyMap(), false,
+            OtaFile(file, 0L, file.size()), progress)
     }
     if (magic != 0x04034b50) return null
     val dir = file.directory()
@@ -182,7 +183,9 @@ internal fun inspectSeekable(file: FileChannel): Inspection? {
         }
     }
     val result = file.readMember(payload, dir.offset, MAX_MANIFEST + 1024 * 1024) {
-        inspectPayload(it, payload.size, meta, true)
+        // Only a stored entry maps directly to offsets in the document.
+        val location = if (it is Window) OtaFile(file, it.next, payload.size) else null
+        inspectPayload(it, payload.size, meta, true, location, progress)
     }
     return result.copy(details = warnings + result.details)
 }

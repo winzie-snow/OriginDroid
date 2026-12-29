@@ -15,7 +15,7 @@ object Probe {
 
 data class Firmware(val name: String, val size: Long, val preview: Inspection)
 
-fun inspect(context: Context, uri: Uri): Firmware {
+fun inspect(context: Context, uri: Uri, progress: ((String) -> Unit)? = null): Firmware {
     val resolver = context.contentResolver
     var name = "Firmware"
     var size = -1L
@@ -31,7 +31,11 @@ fun inspect(context: Context, uri: Uri): Firmware {
     val descriptor = try { resolver.openFileDescriptor(uri, "r") } catch (_: java.io.IOException) { null }
     if (descriptor != null) {
         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
-            val indexed = try { inspectSeekable(stream.channel) } catch (_: Exception) { null }
+            val indexed = try {
+                inspectSeekable(stream.channel, progress)
+            } catch (cancel: java.util.concurrent.CancellationException) {
+                throw cancel
+            } catch (_: Exception) { null }
             val preview = indexed ?: inspectStream(stream)
             return Firmware(name, size, preview)
         }

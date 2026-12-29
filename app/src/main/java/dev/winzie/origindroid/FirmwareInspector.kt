@@ -5,7 +5,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
-data class Inspection(val format: String, val recognised: Boolean, val details: List<String> = emptyList())
+data class Inspection(val format: String, val recognised: Boolean, val details: List<String> = emptyList(),
+                      val canVerify: Boolean = false)
 
 private const val LIMIT = 2 * 1024 * 1024
 private const val METADATA_LIMIT = 65536
@@ -46,7 +47,7 @@ private class PreviewStream(source: InputStream) : FilterInputStream(source) {
     }
 }
 
-private fun imageType(head: ByteArray): String? = when {
+internal fun imageType(head: ByteArray): String? = when {
     head.has(0, 0x3A, 0xFF, 0x26, 0xED) -> "Android sparse image"
     head.has(4096, 0x67, 0x44, 0x6C, 0x61) -> "Dynamic partitions (super) image"
     head.has(1024, 0xE2, 0xE1, 0xF5, 0xE0) -> "EROFS image"

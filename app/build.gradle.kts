@@ -15,15 +15,15 @@ android {
         manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6-native"
+        versionCode = 7
+        versionName = "0.7-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // Temporary independent test install. CI uses disposable debug keys.
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".test06"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test"
+        applicationIdSuffix = ".test07"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.7"
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } }
@@ -61,6 +61,21 @@ val stageEngine = tasks.register<Sync>("stageEngine") {
     }
 }
 tasks.named("preBuild") { dependsOn(stageEngine) }
+
+// JVM tests use the same pinned decoder and JNI entry point as the phone.
+val decoderDir = layout.buildDirectory.dir("host-decoder")
+val buildTestDecoder = tasks.register<Exec>("buildTestDecoder") {
+    workingDir(rootProject.projectDir)
+    commandLine("bash", "scripts/test-decoder.sh", decoderDir.get().asFile.absolutePath)
+    inputs.files(file("src/main/cpp/ota_zstd.c"), rootProject.file("scripts/test-decoder.sh"),
+        rootProject.file("third_party/zstd/lib"))
+    outputs.file(decoderDir.map { it.file("libota_zstd.so") })
+}
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(buildTestDecoder)
+    inputs.files(buildTestDecoder)
+    systemProperty("java.library.path", decoderDir.get().asFile.absolutePath)
+}
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))

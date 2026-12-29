@@ -21,3 +21,8 @@ carry their own licenses. The app uses AndroidX and Jetpack Compose (Apache-2.0)
 Corresponding sources and build instructions
 - https://github.com/winzie-snow/OriginDroid/tree/feat/native-runtime
 - https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c
+
+The OTA reader uses the Zstandard 1.5.7 decoder under its BSD license.
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+The complete notice is in ZSTD-BSD.txt. The matching source archive includes
+the decoder sources at https://github.com/meta/zstd/tree/f8745da6ff1ad1e7bab384bd1f9d742439278e99.

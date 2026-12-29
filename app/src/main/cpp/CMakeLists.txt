@@ -51,3 +51,11 @@ endforeach()
 add_library(vine_gralloc SHARED ${V}/rootless/gralloc_shim.c ${V}/rootless/gralloc_gpu.c)
 target_compile_options(vine_gralloc PRIVATE -fvisibility=hidden)
 target_link_libraries(vine_gralloc PRIVATE dl)
+
+# Limit Zstandard use to the Android app, outside the guest.
+get_filename_component(ZSTD "${UP}/../zstd/lib" ABSOLUTE)
+file(GLOB DECODER "${ZSTD}/common/*.c" "${ZSTD}/decompress/*.c")
+add_library(ota_zstd SHARED ota_zstd.c ${DECODER})
+target_include_directories(ota_zstd PRIVATE "${ZSTD}")
+target_compile_definitions(ota_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
+target_compile_options(ota_zstd PRIVATE -fvisibility=hidden)
