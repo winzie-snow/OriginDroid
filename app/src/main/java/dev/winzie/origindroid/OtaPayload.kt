@@ -114,6 +114,7 @@ internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<Str
     if (length < 24 || input.readInt() != 0x43724155 || input.readLong() != 2L)
         return Inspection("Unrecognised payload", false, listOf("No standard Android OTA v2 header."))
     var canVerify = false
+    val evidence = OtaEvidence()
     val details = buildList {
         if (zip) add("payload.bin • Android OTA payload v2")
         val device = metadata["pre-device"] ?: metadata["post-device"]
@@ -151,10 +152,11 @@ internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<Str
             else -> try {
                 val data = ByteArray(size.toInt())
                 input.readFully(data)
-                val payload = Payload()
+                val payload = Payload(evidence)
                 payload.read(data)
                 val start = 24L + size + signature
                 canVerify = payload.report(base, location, start, length - start, progress, this, isX100)
+                if (zip && isX100 && !base && api == "35") evidence.build = build
             } catch (cancel: java.util.concurrent.CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -163,5 +165,5 @@ internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<Str
         }
         add("Read-only. These checks cannot authenticate the ZIP or prove boot support.")
     }
-    return Inspection(format, true, details, canVerify)
+    return Inspection(format, true, details, canVerify, evidence)
 }

@@ -47,7 +47,7 @@ internal class ImagePlan {
 }
 
 // Tags include wire type. See AOSP update_engine/update_metadata.proto.
-internal class Payload {
+internal class Payload(private val evidence: OtaEvidence) {
     private val parts = linkedMapOf<String, ImagePlan>()
     private var minor = 0L
     private var partial = false
@@ -226,11 +226,12 @@ internal class Payload {
             }
             eligible++
             if (progress == null && isX100 && image.name == "vendor")
-                checker.probeVendor(plan, lines)
+                checker.probeVendor(plan, lines, evidence)
             if (progress != null && checker.verify(image, plan, progress, lines)) matches++
         }
         val other = (parts.keys - targets.toSet()).sorted()
         if (other.isNotEmpty()) lines += "Other partitions • ${other.joinToString()}"
+        evidence.verified = matches
         if (progress != null) lines += "Verified $matches of ${selected.size} listed Android images against their manifest hashes."
         else if (eligible > 0) lines += "Whole-image check available for $eligible of ${selected.size} listed Android images."
         return eligible > 0

@@ -289,7 +289,11 @@ class OtaImagesTest {
     @Test fun automaticallyChecksOnlyTheX100VendorWriteAndNeverCountsItAsVerified() {
         val bytes = frameOf(1024 * 1024, 7, literal = true)
         val data = vendorFixture(bytes)
-        val report = preview(data, true, "PD2309", null).details.joinToString()
+        val inspected = preview(data, true, "PD2309", null)
+        assertTrue(inspected.evidence.vendorMatched)
+        assertNull(inspected.evidence.vendorMismatch)
+        assertEquals(0, inspected.evidence.verified)
+        val report = inspected.details.joinToString()
         for (s in listOf("Vendor check • block 196608", "both reads match manifest",
             "exact output length for this operation only", "Whole-image check available"))
             assertTrue(report, s in report)
@@ -297,7 +301,13 @@ class OtaImagesTest {
         assertFalse(preview(data, true, "other", null).details.any { "Vendor check" in it })
         val missing = preview(vendorFixture(bytes, null), true, "PD2309", null).details.joinToString()
         assertTrue(missing, "no operation hash" in missing && "skipped" in missing)
-        val bad = preview(vendorFixture(brokenBlock(bytes), bytes), true, "V2309A", null).details.joinToString()
+        val damaged = preview(vendorFixture(brokenBlock(bytes), bytes), true, "V2309A", null)
+        val range = requireNotNull(damaged.evidence.vendorMismatch)
+        assertArrayEquals(hash(bytes), range.expected)
+        assertEquals(bytes.size.toLong(), range.length)
+        assertEquals(1048576L, range.decoded)
+        assertFalse(damaged.evidence.vendorMatched)
+        val bad = damaged.details.joinToString()
         assertTrue(bad, "differ from manifest" in bad && "skipped" in bad)
         assertFalse(bad, "exact output length" in bad)
     }
@@ -311,7 +321,9 @@ class OtaImagesTest {
         val vendor = image("vendor", (196608L + 256) * 4096, hash(ext),
             op(6, 0, count = 196608) + op(14, 196608, good, count = 256))
         val data = payload(others + vendor, bad + ext)
-        val report = preview(data, true, "PD2309").details.joinToString()
+        val result = preview(data, true, "PD2309")
+        assertEquals(4, result.evidence.verified)
+        val report = result.details.joinToString()
         for (s in listOf("received 524288 of ${good.size}", "Data corruption detected",
             "both reads agree but differ from manifest", "at destination block 196608", "Verified 4 of 5"))
             assertTrue(report, s in report)

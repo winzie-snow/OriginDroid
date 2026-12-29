@@ -5,8 +5,18 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
+// Only structured results from the parser may qualify an operation for repair.
+// Never interpret strings from a displayed report or a document name as evidence.
+internal class VendorMismatch(val offset: Long, val length: Long, val decoded: Long, val expected: ByteArray)
+class OtaEvidence {
+    internal var build: String? = null
+    internal var vendorMismatch: VendorMismatch? = null
+    internal var vendorMatched = false
+    internal var verified = 0
+}
+
 data class Inspection(val format: String, val recognised: Boolean, val details: List<String> = emptyList(),
-                      val canVerify: Boolean = false)
+                      val canVerify: Boolean = false, val evidence: OtaEvidence = OtaEvidence())
 
 private const val LIMIT = 2 * 1024 * 1024
 private const val METADATA_LIMIT = 65536

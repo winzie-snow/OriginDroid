@@ -47,7 +47,7 @@ private class Scratch {
 
 // Compare all 32 bytes. A consistent reread alone never counts as a manifest match.
 private class EncodedCheck(first: ByteArray, second: ByteArray, private val expected: ByteArray?) {
-    private val stable = MessageDigest.isEqual(first, second)
+    val stable = MessageDigest.isEqual(first, second)
     val matches = stable && expected != null && MessageDigest.isEqual(first, expected)
 
     fun report(): String = "Encoded SHA-256 • " + when {
@@ -226,7 +226,7 @@ internal class ImageReader(private val file: OtaFile, private val start: Long,
     }
 
     /** Isolate the reported operation. This is never a whole-image verdict. */
-    fun probeVendor(plan: ImageCheck, lines: MutableList<String>) {
+    fun probeVendor(plan: ImageCheck, lines: MutableList<String>, evidence: OtaEvidence) {
         // Meizu, PD2309 0.8 report. Use the destination from the manifest,
         // never a guessed operation index or a byte offset in the archive.
         val write = plan.writes.singleOrNull { it.first == 196608L }
@@ -240,6 +240,10 @@ internal class ImageReader(private val file: OtaFile, private val start: Long,
             val input = fresh().checkInput {}
             lines += "  ${input.report()}"
             if (!input.matches) {
+                if (input.stable && write.hash != null) {
+                    evidence.vendorMismatch = VendorMismatch(file.documentOffset(start + write.offset),
+                        write.length, block * write.blocks, write.hash)
+                }
                 lines += "  Zstandard • skipped because the input could not be verified"
                 return
             }
@@ -247,6 +251,7 @@ internal class ImageReader(private val file: OtaFile, private val start: Long,
             val attempt = fresh()
             try {
                 attempt.run()
+                evidence.vendorMatched = true
                 lines += "  Zstandard • exact output length for this operation only"
             } catch (e: Unreadable) {
                 lines += "  Decode • ${e.reason}"

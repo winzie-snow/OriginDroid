@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 2 }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
@@ -21,12 +21,22 @@ jobs:
         run: python3 scripts/smoke.py
       - name: Prepare matching GPL sources
         run: bash scripts/bundle-source.sh
+      - name: Check Vivo response headers when the repair URL changes
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/native-runtime'
+        run: |
+          set -eu
+          src=app/src/repair/java/dev/winzie/origindroid/VivoRepair.kt
+          if ! git log -1 --pretty=format: --name-only --no-renames HEAD | grep -Fxq "$src"; then exit 0; fi
+          # Informational only. Never follow redirects or request a firmware body.
+          curl --head --silent --show-error --max-time 15 --range 7341375318-7369010195 \
+            'https://sysuptxdl.vivo.com.cn/upgrade/oem/files/2025112122094088357ac0f321957cc8cb51ef5806ff68.zip' \
+            | grep -iE '^(HTTP/|accept-ranges:|content-range:|content-length:)' || true
       - name: Test and build the ARM64 app from the supplied source archive
         run: |
           set -eu
           unzip -q OriginDroid-source.zip -d "$RUNNER_TEMP/check-source"
           cd "$RUNNER_TEMP/check-source/OriginDroid"
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain --max-workers=2
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:testRepairUnitTest --tests '*RepairTest' :app:assembleRepair --console=plain --max-workers=2
       - name: Verify APK and selected engine components
         run: |
           set -eu
@@ -55,6 +65,30 @@ jobs:
           cp "$apk" "$GITHUB_WORKSPACE/OriginDroid-native.apk"
           cd "$GITHUB_WORKSPACE"
           sha256sum OriginDroid-native.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify that only the isolated repair build can download
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/check-source/OriginDroid"
+          apk=app/build/outputs/apk/repair/app-repair.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" | grep -E '^(package:|application-label:|launchable-activity:|native-code:)'
+          "$tools/aapt" dump permissions "$apk" | tee permissions-repair.txt
+          grep -F "android.permission.INTERNET" permissions-repair.txt
+          if grep -Eq 'android.permission.(READ_LOGS|MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|WRITE_SECURE_SETTINGS)' permissions-repair.txt; then exit 1; fi
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > repair-manifest.txt
+          grep -F 'dev.winzie.origindroid.RepairActivity' repair-manifest.txt
+          if grep -Eq 'MainActivity|androidx.core.content.FileProvider' repair-manifest.txt; then exit 1; fi
+          python3 scripts/verify_repair.py "$apk"
+          python3 - <<'PYTEST'
+          from xml.etree import ElementTree as ET
+          root = ET.parse("app/build/test-results/testRepairUnitTest/TEST-dev.winzie.origindroid.RepairTest.xml").getroot()
+          assert int(root.get("tests")) >= 5 and root.get("skipped") == "0"
+          print(root.get("name"), root.get("tests"), "tests,", root.get("skipped"), "skipped")
+          PYTEST
+          cp "$apk" "$GITHUB_WORKSPACE/OriginDroid-repair.apk"
+          cd "$GITHUB_WORKSPACE"
+          sha256sum OriginDroid-repair.apk | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -67,6 +101,15 @@ jobs:
           name: OriginDroid-native
           path: |
             OriginDroid-native.apk
+            OriginDroid-source.zip
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: OriginDroid-repair
+          path: |
+            OriginDroid-repair.apk
             OriginDroid-source.zip
           if-no-files-found: error
           compression-level: 0

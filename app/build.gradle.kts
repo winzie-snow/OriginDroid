@@ -25,6 +25,14 @@ android {
         applicationIdSuffix = ".test09"
         manifestPlaceholders["appLabel"] = "OriginDroid Test 0.9"
     }
+    // The optional download build cannot launch guests or package their tools.
+    buildTypes.create("repair") {
+        applicationIdSuffix = ".test10"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.10"
+        signingConfig = signingConfigs.getByName("debug")
+        externalNativeBuild { cmake { targets += "ota_zstd" } }
+        matchingFallbacks += "release"
+    }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } }
     buildFeatures { compose = true }
@@ -32,7 +40,14 @@ android {
 }
 
 androidComponents.onVariants { variant ->
-    variant.sources.jniLibs?.addStaticSourceDirectory("build/engine/lib")
+    if (variant.buildType == "repair") {
+        variant.outputs.forEach {
+            it.versionCode.set(10)
+            it.versionName.set("0.10-repair")
+        }
+    } else {
+        variant.sources.jniLibs?.addStaticSourceDirectory("build/engine/lib")
+    }
     variant.sources.assets?.addStaticSourceDirectory("build/engine/assets")
 }
 
