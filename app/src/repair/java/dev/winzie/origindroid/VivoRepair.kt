@@ -25,6 +25,7 @@ internal class Proposal(val span: Span, val hash: ByteArray)
 internal object VivoRepair {
     const val URL_PATH = "https://sysuptxdl.vivo.com.cn/upgrade/oem/files/2025112122094088357ac0f321957cc8cb51ef5806ff68.zip"
     const val BUILD = "vivo/PD2309/PD2309:15/AP3A.240905.015.A1/compiler11211803:user/release-keys"
+    const val TOTAL = 8939420189L
     const val START = 7341375318L
     const val LENGTH = 27634878L
     // Whole ZIP checksum published by the X100 firmware index. This is a
@@ -34,7 +35,7 @@ internal object VivoRepair {
     private const val CHUNK = 256 * 1024
 
     fun select(total: Long, inspection: Inspection?): Proposal {
-        if (total / MIB != 8525L || inspection == null || !inspection.recognised ||
+        if (total != TOTAL || inspection == null || !inspection.recognised ||
             !inspection.canVerify || inspection.evidence.build != BUILD)
             throw RepairFailure("Choose the original 8,525 MiB X100 ZIP for build compiler11211803.")
         val evidence = inspection.evidence
@@ -48,12 +49,12 @@ internal object VivoRepair {
 
     fun inspect(source: FileChannel): Proposal {
         val total = source.size()
-        if (total / MIB != 8525L) throw RepairFailure("Choose the original 8,525 MiB X100 ZIP.")
+        if (total != TOTAL) throw RepairFailure("Choose the original 8,525 MiB X100 ZIP.")
         return select(total, inspectSeekable(source))
     }
 
     fun download(plan: Proposal, cache: File, progress: (String) -> Unit) {
-        require(plan.span.start == START && plan.span.length == LENGTH && plan.span.total / MIB == 8525L)
+        require(plan.span.start == START && plan.span.length == LENGTH && plan.span.total == TOTAL)
         progress("Connecting to Vivo…")
         val connection = URL(URL_PATH).openConnection() as HttpsURLConnection
         try {

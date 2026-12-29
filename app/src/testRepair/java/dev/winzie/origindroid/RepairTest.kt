@@ -9,7 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RepairTest {
-    private val size = 8525L * VivoRepair.MIB + 900
+    private val size = 8939420189L
     private val hash = ByteArray(32) { it.toByte() }
     private val marker = VendorMismatch(7341375318L, 27634878L, 33554432L, hash)
     private fun evidence(build: String = VivoRepair.BUILD, op: VendorMismatch? = marker) =
@@ -33,7 +33,7 @@ class RepairTest {
             evidence().apply { evidence.vendorMatched = true })) {
             assertThrows(RepairFailure::class.java) { VivoRepair.select(size, wrong) }
         }
-        assertThrows(RepairFailure::class.java) { VivoRepair.select(8000, evidence()) }
+        assertThrows(RepairFailure::class.java) { VivoRepair.select(size - 1, evidence()) }
     }
 
     @Test fun refusesFullResponsesRedirectsWrongRangeOrTransferredEncoding() {
