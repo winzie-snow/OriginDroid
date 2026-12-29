@@ -1,6 +1,6 @@
 # OriginDroid
 
-OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **This build tests Android 13 only.** The launcher and touch still need confirmation on the phone.
+OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **This build tests Android 13 only.** On the Meizu, v0.2 reached Zygote and failed during its file descriptor checks before starting system_server. **Version 0.3 is a candidate fix.** The launcher and touch still need confirmation on the phone.
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
@@ -22,7 +22,7 @@ A no-ramdisk Waydroid ZIP with exactly `manifest.json`, raw ext `system.img` and
 
 ## Build and test
 
-Use a Linux development machine with JDK 17, Android SDK 37, NDK 28.2.13676358, CMake 3.22.1, Git, a C++17 compiler and Python 3.10+. The APK targets Android 15, API 35, with minSdk 31. Gradle is pinned by the wrapper.
+Use a Linux development machine with JDK 17, Android SDK 37, NDK 28.2.13676358, CMake 3.22.1, Git, GNU patch, C11 and C++17 compilers and Python 3.10+. The APK targets Android 15, API 35, with minSdk 31. Gradle is pinned by the wrapper.
 
 For a Git checkout, run `bash scripts/prepare-engine.sh` to fetch and verify the exact engine revision. The supplied `OriginDroid-source.zip` already contains the pinned sources and `REVISIONS.txt`. Skip the fetch when using that ZIP. Run the following in the project root on the development machine.
 
@@ -33,6 +33,6 @@ python3 scripts/smoke.py
 python3 scripts/verify_apk.py app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The ordinary suite uses generated data. The [separate full-size check](.github/workflows/check-import.yml) temporarily reconstructs the PR #2 Android 13 package on a clean runner, runs the Kotlin import on the JVM and discards the images. No CI job claims a phone boot. `OriginDroid.py` remains an optional developer tool for offline OTA header inspection.
+The build applies the OriginDroid descriptor patch to a temporary copy of the pinned sources. The ordinary suite uses generated data and temporary Linux descriptors. The [separate full-size check](.github/workflows/check-import.yml) temporarily reconstructs the PR #2 Android 13 package on a clean runner, runs the Kotlin import on the JVM and discards the images. No CI job claims a phone boot. `OriginDroid.py` remains an optional developer tool for offline OTA header inspection.
 
 See [HANDOFF.md](HANDOFF.md) for project status and [NOTICE.md](NOTICE.md) for attribution. OriginDroid is distributed under the [GNU GPL version 3](LICENSE). Do not commit guest images, firmware, private logs or keys.

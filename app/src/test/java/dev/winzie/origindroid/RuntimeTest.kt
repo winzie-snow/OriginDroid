@@ -96,6 +96,22 @@ class RuntimeTest {
         assertEquals(after, File(reports, "OriginDroid-boot.txt").readText())
     }
 
+    @Test fun recordsDescriptorErrorIndependentlyOfTheFirstLinkerFailure() {
+        val boot = BootReport(tmp.root, tmp.newFolder("reports"), "test host")
+        val run = File(tmp.root, "rootless/run").apply { mkdirs() }
+        File(run, "origin.log").writeText("F linker: CANNOT LINK EXECUTABLE example\n" +
+            "F DEBUG: Abort message: 'JNI FatalError called: (system_server) Unable to stat 17'")
+        val trace = File(run, "origin-fd.log")
+        trace.writeText("origin-fd pid=123 action=fstat fd=17 errno=9 getfd=-9 result=-9\n" +
+            "origin-fd pid=123 action=fstat fd=17 errno=9 getfd=-9 result=-9 unexpected-private-data")
+        val report = boot.snapshot()
+        assertTrue(report.contains("could not inspect fd 17 before forking system_server"))
+        assertTrue(report.contains("errno=9 getfd=-9"))
+        assertFalse(report.contains("unexpected-private-data"))
+        trace.writeText("origin-fd pid=124 action=scan fd=8 errno=0 getfd=1 result=96\n".repeat(90))
+        assertTrue(boot.snapshot().contains("pid=123 action=fstat fd=17 errno=9"))
+    }
+
     @Test fun crashBufferSurvivesUnrelatedServiceNoise() {
         val boot = BootReport(tmp.root, tmp.newFolder("reports"), "test host")
         val logs = File(tmp.root, "rootless/logs").apply { mkdirs() }

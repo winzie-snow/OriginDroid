@@ -1,0 +1,29 @@
+--- a/tawcroot/src/syscalls_fd.c
++++ b/tawcroot/src/syscalls_fd.c
+@@ -39 +39,2 @@
+-#include "usercopy.h"
++#include "usercopy.h"
++#include "origin_fd.h"
+@@ -502 +503,6 @@
++		if (compacted > 0 && origin_own_fd_dir(proc_link, ln)) {
++			compacted = origin_live_entries(buf, compacted);
++			if (compacted > 0)
++				origin_fd_note("scan", fd, 0, tawc_fcntl(fd, F_GETFD, 0), compacted);
++		}
+-		if (compacted > 0) return compacted;
++		if (compacted > 0) return compacted;
+--- a/tawcroot/src/syscalls_fs.c
++++ b/tawcroot/src/syscalls_fs.c
+@@ -63 +63,2 @@
+-#include "usercopy.h"
++#include "usercopy.h"
++#include "origin_fd.h"
+@@ -656 +657,3 @@
+-					   (long)out, flags, 0, 0);
++					   (long)out, flags, 0, 0);
++			if (rv < 0 && flags == AT_EMPTY_PATH)
++				rv = origin_stat_error(dirfd, out, rv, 1);
+@@ -2075 +2078,2 @@
+-	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)out, 0, 0, 0, 0);
++	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)out, 0, 0, 0, 0);
++	if (rv < 0) rv = origin_stat_error(fd, out, rv, 0);

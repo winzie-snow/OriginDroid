@@ -4,9 +4,20 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
-**First unresolved guest failure on the Meizu** — the primary Zygote service received signal 6 (SIGABRT) and init restarted it. The phone was running the earlier unchanged Wayondroid APK. It reached moving LineageOS animation, guest init and a connected Wayland client. The task profile warning and later power write failures do not identify the abort cause. The earlier debug shell returned UID 0 and the external collector stopped. No further shell debugging is needed for this integration.
+## Meizu phone test of OriginDroid 0.2
 
-**This OriginDroid build has no phone result yet.** A guest frame, animation or `sys.boot_completed` marker alone cannot establish a usable launcher. Record those observations separately.
+The owner's private report from the [integrated build](https://github.com/winzie-snow/OriginDroid/actions/runs/52466188381) shows OriginDroid started the Android 13 guest. Init ran, servicemanager was active, Wayland connected and SurfaceFlinger entered boot animation. Zygote started ART. The guest crash buffer and tombstone agree that Zygote aborted with `(system_server) Unable to stat 4` while constructing its file descriptor table in `ForkCommon` before the system_server fork. Init restarted Zygote. The app captured the failure and the owner shared it from the phone. No system_server fork, boot completion, usable launcher, touch or clean stop is confirmed.
+
+The earlier statsd linker failure for `libstatssocket.so` belongs to another process. Track that separately. This patch only addresses the reproducible Zygote stage. The earlier unmodified Wayondroid test showed SIGABRT without the reason.
+
+### 0.3 candidate, awaiting a phone test
+
+[LineageOS 20 fd_utils.cpp](https://github.com/LineageOS/android_frameworks_base/blob/lineage-20.0/core/jni/fd_utils.cpp) enumerates open descriptors, closes the directory and then calls `fstat` on the remaining descriptors. The failure message omits errno. Descriptor 4 identifies a slot in that run. Its type and why the stat failed are unknown.
+
+- `scripts/native_tools.py` checks the hashes of two pinned sources and applies `scripts/guest-fd.patch` to a temporary build copy. `origin_fd.h` handles scans of the caller's own fd directory in guest app_process. A record is stale only if both F_GETFD and fstat report EBADF. The handler leaves other processes' listings alone and does not special-case fd 4.
+- On a live descriptor with a supported compatibility or transient error, try one equivalent kernel stat operation using the descriptor itself. Preserve permission failures, invalid pointers and reserved-descriptor handling. No replacement metadata or changes to Zygote's validation.
+- The private report now includes numeric `origin-fd` rows. Match pid and fd to the abort. `scan` reports the directory descriptor and batch length. `stale` records a closed entry. For `fstat` or `fstatat`, errno is the original positive error, getfd is the flags or negative error, and result is zero for recovered metadata or the negative error passed to the guest. A missing row cannot establish the cause. The scan cannot prevent a later close by another thread.
+- First retest with the same existing Android 13 package. If the error recurs, share the report privately before starting again. Look for a system_server creation message and the next concrete failure before making another change. Only the owner can verify a usable launcher and guest touch.
 
 ## Changes in the integrated app
 
@@ -22,7 +33,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 - The [integrated build at fabba958](https://github.com/winzie-snow/OriginDroid/actions/runs/52465688910) passed signing and ARM64 packaging checks. Thirteen JVM tests passed. The full-size import test is skipped in the regular suite and ran [separately](https://github.com/winzie-snow/OriginDroid/actions/runs/52465023859) using the real PR #2 package, 1,868,849,882 bytes, on the JVM. The input files were temporary. The importer has not changed since that test.
 - The native host test sends generated pixels through the pinned software framebuffer writer and reader and synthetic taps through the upstream input parser. JVM fixtures cover bad images, atomic import, log rotation, redaction, crash-buffer priority and touch formatting. Five local Python diagnostics tests passed. See [build instructions](README.md#build-and-test) and [the branch workflow](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml?query=branch%3Afeat%2Fnative-runtime) for the latest artifacts.
-- No emulator or physical guest launch took place in these checks. The prior animation and Zygote loop are owner observations on a Meizu Lucky 08, Android 15, API 35, QTI SM7435, ARM64, 4096-byte pages. The integrated app still needs a real import, launch, report, display, touch and stop test.
+- No emulator or physical guest launch took place in these checks. The previous animation and the OriginDroid 0.2 crash are owner reports on a Meizu Lucky 08, Android 15, API 35, QTI SM7435, ARM64, 4096-byte pages. The 0.3 Linux test used real file descriptors with a deliberate close and injected stat errors. It checked real returned metadata, retained permission errors, and numeric logs. It cannot prove a phone fix.
 
 ## Next steps in order
 

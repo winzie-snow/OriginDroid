@@ -11,7 +11,10 @@ source archive includes the upstream README, credits and licensing information.
 
 OriginDroid's integration dated 2026-12-29 adds its own ARM64 host, native
 process driver, guest display binding, container import, input handling and
-crash reporting. No guest images are supplied. Waydroid and LineageOS images
+crash reporting. The 0.3 build applies the 2026-12-29 OriginDroid file
+descriptor compatibility patch to temporary copies of tawcroot's
+syscalls_fd.c and syscalls_fs.c. The archive includes the original sources,
+patch, additional header and build script. No guest images are supplied. Waydroid and LineageOS images
 carry their own licenses. The app uses AndroidX and Jetpack Compose (Apache-2.0).
 
 Corresponding sources and build instructions

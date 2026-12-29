@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
     if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) return failure("Container is in use.");
     Instance vm(cfg);
     const auto& layout = vm.layout();
-    for (const char* name : {"/origin.log", "/origin.log.1", "/origin.log.2"})
+    for (const char* name : {"/origin.log", "/origin.log.1", "/origin.log.2", "/origin-fd.log"})
         unlink((layout.run + name).c_str());
     unlink((layout.logs + "/snapshot.log").c_str());
     unlink((layout.logs + "/crash.log").c_str());

@@ -13,6 +13,8 @@ private val secret = Regex("""(?i)\b(password|access_token|authorization|cookie|
 private val reason = Regex("""(?i)abort message|check failed|JNI DETECTED|assertion .*failed|cannot link executable|fatal exception|failed to create .*vm|could not create .*vm|runtime aborting""")
 private val interesting = Regex("""(?i)zygote|app_process|SIGABRT|fatal signal|tombston|libart\.so|libandroid_runtime|AndroidRuntime|system_server|servicemanager|systemserver|surfaceflinger|boot_completed|bootanim|dex2oat|linker|#0[0-8] pc""")
 private val zygoteAbort = Regex("""(?i)(?:service 'zygote(?:64)?'.*received signal 6\b|fatal signal 6\b.*zygote|zygote.*SIGABRT)""")
+private val fdEvent = Regex("""origin-fd pid=\d+ action=(?:scan|stale|fstat|fstatat) fd=\d+ errno=\d+ getfd=-?\d+ result=-?\d+""")
+private val systemServerFd = Regex("""\(system_server\) Unable to stat (\d+)\b""")
 
 internal fun redact(line: String): String {
     var s = line.take(900).filter { it >= ' ' && it != '\u007f' }
@@ -28,6 +30,8 @@ class BootReport(private val guest: File, private val reports: File, private val
     private val causes = linkedSetOf<String>()
     private val firstCrash = linkedSetOf<String>()
     private val crashReasons = linkedSetOf<String>()
+    private val descriptorErrors = linkedSetOf<String>()
+    private var failedDescriptor: String? = null
     var sawAbort = false
         private set
 
@@ -58,6 +62,9 @@ class BootReport(private val guest: File, private val reports: File, private val
             for ((index, line) in lines.withIndex()) {
                 val abort = zygoteAbort.containsMatchIn(line)
                 if (abort) sawAbort = true
+                if (failedDescriptor == null && line.contains("Unable to stat")) {
+                    failedDescriptor = systemServerFd.find(line)?.groupValues?.get(1)
+                }
                 val failure = reason.containsMatchIn(line)
                 if (failure && (crash || line.contains("zygote", true) || line.contains("Abort message:", true))
                     && crashReasons.size < 16) crashReasons += redact(line)
@@ -73,6 +80,10 @@ class BootReport(private val guest: File, private val reports: File, private val
                 }
             }
             if (hits.isNotEmpty()) sections[source] = hits.map(::redact)
+        }
+        val fdRows = sample("run/origin-fd.log").filter { fdEvent.matches(it) }
+        for (row in fdRows) {
+            if ("action=scan " !in row && descriptorErrors.size < 16) descriptorErrors += row
         }
         capture("Guest crash buffer", sample("logs/crash.log"), crash = true)
         capture("Guest logcat", sample("run/origin.log.1").takeLast(100) + sample("run/origin.log"))
@@ -99,10 +110,15 @@ class BootReport(private val guest: File, private val reports: File, private val
                 }
         }
         val text = buildString {
-            appendLine("OriginDroid 0.2 · Wayondroid 99f64b1 · ARM64 · rootless")
+            appendLine("OriginDroid 0.3 · Wayondroid 99f64b1 · ARM64 · rootless")
             appendLine("Host $host · Guest Android 13 · 576 × 1280 at 60 Hz")
             appendLine("Session ${Instant.ofEpochMilli(started)}")
             if (sawAbort) appendLine("Zygote received SIGABRT")
+            failedDescriptor?.let { appendLine("Zygote could not inspect fd $it before forking system_server.") }
+            if (descriptorErrors.isNotEmpty() || fdRows.isNotEmpty()) {
+                appendLine("\n--- Guest file descriptor checks")
+                (descriptorErrors + fdRows.takeLast(12)).forEach { appendLine(it) }
+            } else if (failedDescriptor != null) appendLine("No guest descriptor trace was recorded.")
             if (crashReasons.isEmpty() && causes.isEmpty()) appendLine("No explicit abort reason captured so far.")
             else {
                 appendLine("\n--- Possible crash reasons")

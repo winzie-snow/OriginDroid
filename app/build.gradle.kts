@@ -14,8 +14,8 @@ android {
         applicationId = "dev.winzie.origindroid.runtime"
         minSdk = 31
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2-native"
+        versionCode = 3
+        versionName = "0.3-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
@@ -31,17 +31,21 @@ androidComponents.onVariants { variant ->
 }
 
 val ndkDir = androidComponents.sdkComponents.ndkDirectory
+val helperDir = layout.buildDirectory.dir("runtime-tools/arm64-v8a")
 val buildEngineTools = tasks.register<Exec>("buildEngineTools") {
-    workingDir(engine)
+    workingDir(rootProject.projectDir)
     doFirst { environment("ANDROID_NDK_HOME", ndkDir.get().asFile.absolutePath) }
-    commandLine("bash", "tawcroot/build.sh", "--abi=aarch64")
+    commandLine("python3", "scripts/native_tools.py", engine, helperDir.get().asFile)
     inputs.dir(engine.resolve("tawcroot"))
-    outputs.files(listOf("libtawcroot.so", "libbinderd.so").map { engine.resolve("app/src/main/jniLibs/arm64-v8a/$it") })
+    inputs.dir(engine.resolve("scripts/lib"))
+    inputs.files(engine.resolve("deps/deps.list"), file("src/main/cpp/origin_fd.h"),
+        rootProject.file("scripts/native_tools.py"), rootProject.file("scripts/guest-fd.patch"))
+    outputs.dir(helperDir)
 }
 val stageEngine = tasks.register<Sync>("stageEngine") {
     dependsOn(buildEngineTools)
     into(layout.buildDirectory.dir("engine"))
-    from(engine.resolve("app/src/main/jniLibs/arm64-v8a")) {
+    from(helperDir) {
         include("libtawcroot.so", "libbinderd.so")
         into("lib/arm64-v8a")
     }
