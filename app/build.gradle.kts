@@ -21,12 +21,13 @@ android {
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } }
-    sourceSets.getByName("main") {
-        jniLibs.srcDir(layout.buildDirectory.dir("engine/lib"))
-        assets.srcDir(layout.buildDirectory.dir("engine/assets"))
-    }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+}
+
+androidComponents.onVariants { variant ->
+    variant.sources.jniLibs?.addStaticSourceDirectory("build/engine/lib")
+    variant.sources.assets?.addStaticSourceDirectory("build/engine/assets")
 }
 
 val ndkDir = androidComponents.sdkComponents.ndkDirectory
@@ -44,7 +45,7 @@ val stageEngine = tasks.register<Sync>("stageEngine") {
         include("libtawcroot.so", "libbinderd.so")
         into("lib/arm64-v8a")
     }
-    from(rootProject.file("LICENSE"), rootProject.file("NOTICE.md"), rootProject.file("notices")) {
+    from(rootProject.files("LICENSE", "NOTICE.md", "notices")) {
         into("assets/licenses")
     }
 }
