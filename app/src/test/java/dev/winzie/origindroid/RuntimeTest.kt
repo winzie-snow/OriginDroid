@@ -152,6 +152,31 @@ class RuntimeTest {
         assertNull(descriptorEvent("${row}malformed"))
     }
 
+    @Test fun distinguishesOptionalTracingFromServerStartupAndKeepsEvidence() {
+        val run = File(tmp.root, "rootless/run").apply { mkdirs() }
+        val boot = BootReport(tmp.root, tmp.newFolder("reports"), "test host")
+        val trace = File(run, "origin-fd.log")
+        val primary = "origin-trace pid=123 action=unavailable path=/sys/kernel/tracing/trace_marker result=-2"
+        val fallback = primary.replace("/kernel/", "/kernel/debug/")
+        trace.writeText("$primary\n$fallback\n$primary private-data\n")
+        val first = boot.snapshot()
+        assertTrue(first.contains(primary) && first.contains(fallback))
+        assertFalse(first.contains("private-data") || first.contains("Guest system_server messages"))
+        assertFalse(boot.sawAbort)
+        assertNull(descriptorEvent(primary.replace("trace_marker", "trace_marker_raw")))
+        val events = File(run, "origin.log")
+        val fork = "I Zygote  : System server process 234 has been created"
+        val entry = "I SystemServer: Entered the Android system server!"
+        events.writeText("$fork\n$entry\n" + "I SystemServer: other service\n".repeat(80))
+        boot.snapshot()
+        trace.delete()
+        events.delete()
+        val next = boot.snapshot()
+        assertTrue(next.contains(primary) && next.contains(fallback))
+        assertTrue(next.contains(fork) && next.contains(entry))
+        assertFalse(boot.sawAbort)
+    }
+
     @Test fun crashBufferSurvivesUnrelatedServiceNoise() {
         val boot = BootReport(tmp.root, tmp.newFolder("reports"), "test host")
         val logs = File(tmp.root, "rootless/logs").apply { mkdirs() }

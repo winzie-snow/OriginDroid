@@ -104,12 +104,34 @@ int main(int argc, char **argv)
     int old = (int)tawc_openat(root, "old", O_CREAT | O_RDONLY, 0600);
     assert(old > 2);
     const char *args[] = { "app_process64", "--zygote", "--start-system-server" };
+    const char *primary = "/sys/kernel/tracing/trace_marker";
+    const char *fallback = "/sys/kernel/debug/tracing/trace_marker";
+    const int writer = O_WRONLY | O_CLOEXEC;
     origin_trace_register();
     origin_trace_start(2, args);
+    assert(origin_trace_marker_open(primary, writer) == 0);
+    assert(origin_trace_marker_open(fallback, writer) == 0);
     event(TAWC_SYS_fstat, old, 0, 0, TAWC_EACCES);
     assert(filters == 0 && tawc_openat(root, "origin-fd.log", O_RDONLY, 0) == TAWC_ENOENT);
     origin_trace_start(3, args);
     assert(filters == 1);
+    // Android 13's atrace probe has a primary and fallback path. Neither
+    // should introduce a descriptor into the table inspected before fork.
+    int next = dup(old);
+    assert(next > old && close(next) == 0);
+    for (int i = 0; i < 3; ++i) {
+        assert(origin_trace_marker_open(primary, writer) == TAWC_ENOENT);
+        assert(origin_trace_marker_open(fallback, writer) == TAWC_ENOENT);
+    }
+    assert(tawc_fcntl(next, F_GETFD, 0) == TAWC_EBADF);
+    assert(origin_trace_marker_open(primary, O_RDONLY) == 0);
+    assert(origin_trace_marker_open(primary, O_RDWR) == 0);
+    assert(origin_trace_marker_open(primary, writer | O_CREAT) == 0);
+    assert(origin_trace_marker_open(fallback, writer | O_PATH) == 0);
+    assert(origin_trace_marker_open("/sys/kernel/tracing/trace_marker_raw", writer) == 0);
+    assert(origin_trace_marker_open("trace_marker", writer) == 0);
+    assert(origin_trace_marker_open("/sys/kernel/debug/tracing/tracing_on", writer) == 0);
+    assert(origin_trace_marker_open("/dev/null", writer) == 0);
     event(TAWC_SYS_fstat, old, 0, 0, TAWC_EACCES);
     assert(tawc_close(old) == 0);
     event(TAWC_SYS_close, old, 0, 0, 0);
@@ -147,6 +169,8 @@ int main(int argc, char **argv)
     pid_t child = fork();
     assert(child >= 0);
     if (child == 0) {
+        assert(origin_trace_marker_open(primary, writer) == 0);
+        assert(origin_trace_marker_open(fallback, writer) == 0);
         event(TAWC_SYS_fstat, fd, 0, 0, TAWC_EFAULT);
         _exit(0);
     }
@@ -156,6 +180,11 @@ int main(int argc, char **argv)
     char data[32768] = {0};
     long n = tawc_read(log, data, sizeof data - 1);
     assert(n > 0 && n < (long)sizeof data - 1);
+    const char *first = strstr(data, "origin-trace pid=");
+    assert(first && strstr(first, "action=unavailable path=/sys/kernel/tracing/trace_marker result=-2\n"));
+    const char *second = strstr(first + 1, "origin-trace pid=");
+    assert(second && strstr(second, "action=unavailable path=/sys/kernel/debug/tracing/trace_marker result=-2\n"));
+    assert(!strstr(second + 1, "origin-trace pid="));
     assert(strstr(data, "source=inherited") && strstr(data, "result=-9 source=unknown"));
     assert(strstr(data, "errno=13 getfd=1 result=-13 source=openat"));
     assert(strstr(data, "requestHex=67756573742066696c65") && strstr(data, "686f73742066696c65"));
@@ -168,6 +197,6 @@ int main(int argc, char **argv)
     assert(!strstr(data, "errno=14 ") && !strstr(data, "guest file"));
     for (int i = 0; i < 8; ++i)
         assert(tawc_close((int[]){root,fd,copy,pair[0],pair[1],received,anon,log}[i]) == 0);
-    puts("Trace passed for inherited and reused fds, dup, memfd, socketpair, SCM_RIGHTS and proc errors.");
+    puts("Trace passed for both marker paths, primary PID scope, fd reuse, SCM_RIGHTS and proc errors.");
     return 0;
 }

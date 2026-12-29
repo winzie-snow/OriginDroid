@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// OriginDroid changes, 2026-12-29. Diagnostic observer for the primary
+// OriginDroid changes, 2026-12-29. Trace marker handling and diagnostics for the primary
 // Android 13 Zygote. No stdio, allocation, retained fds or guest payloads.
 #include "origin_trace.h"
 #include <sys/stat.h>
@@ -222,6 +222,40 @@ static void emit(void)
         }
         break;
     }
+}
+
+// Android 13 libcutils tries tracefs and then the older debugfs spelling.
+// The Meizu permits opening the real marker, but fstat on it fails later
+// in Zygote. Expose neither optional tracing sink to the primary Zygote's
+// writer. Both opens must fail before acquiring a host marker descriptor.
+// libcutils then disables its tracing tags. All descriptor checks stay live.
+long origin_trace_marker_open(const char *path, int flags)
+{
+    static unsigned int reported;
+    if (!zygote || (flags & O_ACCMODE) != O_WRONLY ||
+        (flags & (O_PATH | O_DIRECTORY | O_CREAT | O_EXCL | O_TRUNC))) return 0;
+    unsigned int bit;
+    if (tawc_streq(path, "/sys/kernel/tracing/trace_marker")) bit = 1;
+    else if (tawc_streq(path, "/sys/kernel/debug/tracing/trace_marker")) bit = 2;
+    else return 0;
+    if (!active()) return 0;
+
+    // Record at most one row for each spelling. A busy/unwritable log must
+    // have no effect on whether the optional tracing endpoint is available.
+    if (claim()) {
+        if (!(reported & bit)) {
+            reported |= bit;
+            used = 0;
+            number("origin-trace pid=", zygote);
+            add(" action=unavailable path=");
+            add(path);
+            number(" result=", TAWC_ENOENT);
+            add("\n");
+            emit();
+        }
+        release();
+    }
+    return TAWC_ENOENT;
 }
 
 // A pathname socket's proc link is just socket:[inode]. Include its

@@ -16,6 +16,8 @@ private val zygoteAbort = Regex("""(?i)(?:service 'zygote(?:64)?'.*received sign
 // The private engine file uses hex for untrusted byte strings. Never append
 // arbitrary fields from that file to a report, even if the prefix is valid.
 private val fdEvent = Regex("""^origin-fd pid=\d{1,10} action=(?:scan|stale|fstat|fstatat) fd=\d{1,10} errno=\d{1,10} getfd=-?\d{1,10} result=-?\d{1,20}(?= |$)""")
+private val traceMarker = Regex("""origin-trace pid=\d{1,10} action=unavailable path=/sys/kernel/(?:debug/)?tracing/trace_marker result=-2""")
+private val serverEvent = Regex("""\b(?:Zygote\s*:\s*System server process \d+ has (?:been created|died\. Restarting Zygote!)|SystemServer\s*:\s*Entered the Android system server!)""")
 private val fdNumber = Regex("""-?\d{1,20}""")
 private val fdNumbers = setOf("from", "extra", "missed", "match", "link_rc", "info_rc", "read_error",
     "limited", "opened_rc", "request_rc", "atflags", "atpath_rc")
@@ -54,6 +56,7 @@ private fun diagnosticPath(value: String): String {
 }
 
 internal fun descriptorEvent(line: String): String? {
+    if (traceMarker.matches(line)) return line
     val prefix = fdEvent.find(line)?.value ?: return null
     return buildString {
         append(prefix)
@@ -95,6 +98,7 @@ class BootReport(private val guest: File, private val reports: File, private val
     private val firstCrash = linkedSetOf<String>()
     private val crashReasons = linkedSetOf<String>()
     private val deniedDescriptors = linkedSetOf<String>()
+    private val serverEvents = linkedSetOf<String>()
     private val descriptorErrors = linkedSetOf<String>()
     private var failedDescriptor: String? = null
     var sawAbort = false
@@ -125,6 +129,8 @@ class BootReport(private val guest: File, private val reports: File, private val
             if (lines.isEmpty()) return
             val hits = ArrayDeque<String>()
             for ((index, line) in lines.withIndex()) {
+                if (serverEvents.size < 8 && source.startsWith("Guest logcat") &&
+                    serverEvent.containsMatchIn(line)) serverEvents += redact(line)
                 val abort = zygoteAbort.containsMatchIn(line)
                 if (abort) sawAbort = true
                 if (failedDescriptor == null && line.contains("Unable to stat")) {
@@ -177,11 +183,15 @@ class BootReport(private val guest: File, private val reports: File, private val
                 }
         }
         val text = buildString {
-            appendLine("OriginDroid 0.4 · Wayondroid 99f64b1 · ARM64 · rootless")
+            appendLine("OriginDroid 0.5 · Wayondroid 99f64b1 · ARM64 · rootless")
             appendLine("Host $host · Guest Android 13 · 576 × 1280 at 60 Hz")
             appendLine("Session ${Instant.ofEpochMilli(started)}")
             if (sawAbort) appendLine("Zygote received SIGABRT")
             failedDescriptor?.let { appendLine("Zygote could not inspect fd $it before forking system_server.") }
+            if (serverEvents.isNotEmpty()) {
+                appendLine("\n--- Guest system_server messages")
+                serverEvents.forEach { appendLine(it) }
+            }
             if (deniedDescriptors.isNotEmpty() || descriptorErrors.isNotEmpty() || fdRows.isNotEmpty()) {
                 appendLine("\n--- Guest file descriptor checks")
                 (deniedDescriptors + descriptorErrors + fdRows.takeLast(12)).forEach { appendLine(it) }

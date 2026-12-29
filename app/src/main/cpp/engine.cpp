@@ -30,7 +30,8 @@ static int failure(const std::string& why) {
 static void log_stream(Instance& vm) {
     vm.exec_detached({"/system/bin/logcat", "-b", "crash", "-b", "main", "-b", "system",
                       "-v", "threadtime", "-f", "/run/user/1000/origin.log", "-r", "384", "-n", "2",
-                      "*:W", "zygote64:V", "zygote:V", "AndroidRuntime:V", "DEBUG:V", "art:V"});
+                      "*:W", "zygote64:V", "zygote:V", "Zygote:I", "SystemServer:I",
+                      "AndroidRuntime:V", "DEBUG:V", "art:V"});
 }
 
 static void snapshot(Instance& vm, bool crash_only = false) {

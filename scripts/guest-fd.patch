@@ -61,10 +61,13 @@
 @@ -63,0 +64,2 @@
 +#include "origin_fd.h"
 +#include "origin_trace.h"
-@@ -509,0 +512 @@
+@@ -278,0 +281,2 @@
++	long marker = origin_trace_marker_open(path, flags);
++	if (marker < 0) return marker;
+@@ -509,0 +514 @@
 +	if (fd >= 0) origin_trace_route(args, (int)fd, t.fd, p);
-@@ -656,0 +660,2 @@
+@@ -656,0 +662,2 @@
 +			if (rv < 0 && flags == AT_EMPTY_PATH)
 +				rv = origin_stat_error(dirfd, out, rv, 1);
-@@ -2075,0 +2081 @@
+@@ -2075,0 +2083 @@
 +	if (rv < 0) rv = origin_stat_error(fd, out, rv, 0);

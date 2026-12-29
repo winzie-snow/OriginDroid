@@ -11,8 +11,8 @@ source archive includes the upstream README, credits and licensing information.
 
 OriginDroid's integration dated 2026-12-29 adds its own ARM64 host, native
 process driver, guest display binding, container import, input handling and
-crash reporting. The 0.4 build applies OriginDroid's 2026-12-29 descriptor
-compatibility and diagnostic changes to temporary copies of tawcroot's
+crash reporting. The 0.5 build applies OriginDroid's 2026-12-29 descriptor
+compatibility, tracing marker and diagnostic changes to temporary copies of tawcroot's
 build.sh, syscalls_fd.c, syscalls_fs.c, loader_exec.c, rescue.c, filter.c
 and binder.c. The archive includes original sources, the patch, additional
 C source, headers and build script. No guest images are supplied. Waydroid and LineageOS images

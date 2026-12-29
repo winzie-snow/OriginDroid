@@ -14,8 +14,8 @@ android {
         applicationId = "dev.winzie.origindroid.runtime"
         minSdk = 31
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4-native"
+        versionCode = 5
+        versionName = "0.5-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }

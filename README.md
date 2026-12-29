@@ -1,6 +1,6 @@
 # OriginDroid
 
-OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **This build tests Android 13 only.** On the Meizu, 0.3 confirmed that Zygote was denied access to stat an open descriptor before starting system_server. **Version 0.4 traces the object and its origin.** The launcher and touch still need confirmation on the phone.
+OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **This build tests Android 13 only.** The Meizu 0.4 log traced the Zygote failure to the kernel's optional tracing marker. **Version 0.5 makes both marker paths unavailable to the primary Zygote writer.** The first system_server launch, usable home screen and touch still need confirmation on the phone.
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
