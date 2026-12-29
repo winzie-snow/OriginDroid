@@ -172,7 +172,7 @@ internal class Payload {
     }
 
     fun report(base: Boolean, location: OtaFile?, blobStart: Long, blobBytes: Long,
-               progress: ((String) -> Unit)?, lines: MutableList<String>): Boolean {
+               progress: ((String) -> Unit)?, lines: MutableList<String>, isX100: Boolean): Boolean {
         val delta = minor != 0L || base || parts.values.any { it.needsBase }
         val issues = parts.values.mapNotNull { p -> p.issue()?.let { "${p.name} ($it)" } }
         lines += when {
@@ -225,6 +225,8 @@ internal class Payload {
                 continue
             }
             eligible++
+            if (progress == null && isX100 && image.name == "vendor")
+                checker.probeVendor(plan, lines)
             if (progress != null && checker.verify(image, plan, progress, lines)) matches++
         }
         val other = (parts.keys - targets.toSet()).sorted()

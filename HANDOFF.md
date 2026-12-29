@@ -4,13 +4,39 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.9 · Isolate the vendor failure
+
+**Meizu result in [0.8](https://github.com/winzie-snow/OriginDroid/actions/runs/52565145010).** The owner's PD2309 Android 15 OTA passed all five first-write checks. Each operation 14 decoded as Zstandard with an EROFS signature and a matching encoded SHA-256. The separate full pass verified **4 of 5** target hashes.
+
+| Image | First encoded bytes | First decoded bytes | Whole image |
+| --- | ---: | ---: | --- |
+| system | 22,870,710 | 33,554,432 | Match |
+| system_ext | 21,418,075 | 33,554,432 | Match |
+| product | 24,491,057 | 33,554,432 | Match |
+| vendor | 18,046,961 | 33,554,432 | Decode stopped |
+| odm | 6,107,528 | 24,150,016 | Match |
+
+The vendor decoder reported `Data corruption detected` during the operation starting at destination block 196608 (4096 bytes per block, 805,306,368 bytes or 768 MiB into the reconstructed vendor image). This marks the start of a write. It does not identify a damaged byte or the ZIP offset. The vendor target hash was never reached. The first-write match covers only block 0's operation.
+
+**Why recheck.** Version 0.8 compared the encoded digest only on receipt of the last chunk. A decoder error could end the read earlier. A local generated 32 MiB literal frame decoded correctly. With a reserved block type injected, the pinned decoder reported the same error after requesting 524,288 of 33,555,209 bytes. This reproduces the diagnostic gap. It does not identify the cause on the phone.
+
+**Phone test.** Keep 0.5 and its working Android 13 container. Install **OriginDroid Test 0.9** (`dev.winzie.origindroid.runtime.test09`) alongside it. Select the original local ZIP on Firmware. Under vendor, copy the **Vendor check**, **Encoded SHA-256** and decode lines. No whole scan, reinstall, .vrom import, network connection or guest start is needed for this step.
+
+**Diagnostic.** On a seekable X100 preview, locate the operation starting at block 196608 in the validated 4096-byte vendor plan. Read its declared range in 256 KiB direct and 64 KiB heap chunks on the same file descriptor. The report gives zero-based inclusive document offsets. Only two complete SHA-256 matches permit the isolated decode. The decoder uses a fresh read with digest and length checks, and finishes the input hash even on early rejection. The result never increments the whole-image count. For any target in the optional full pass, an encoded hash or decoder failure also finishes the current input hash and rereads that range. The image stays failed even if the reread succeeds. Other target checks continue.
+
+- **Reads differ** indicates the observed inputs changed. Check a stable local copy and the document provider first.
+- **Both agree but differ from the manifest** indicates a repeatable disagreement at that range. Confirm the file and offsets against a trustworthy independent source before replacing anything.
+- **Both match**, followed by a decode error with matching decoder input, directs investigation to frame compatibility or decoding. A successful isolated decode warrants repeating the full check. Missing hashes and read errors remain inconclusive.
+
+These checks do not authenticate the package, identify the OriginOS edition or demonstrate a boot. The firmware reader recognizes EROFS signatures only. [Vrom.kt](app/src/main/java/dev/winzie/origindroid/Vrom.kt) still accepts the Android 13 ext image pair, and the [engine](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L389-L440) extracts ext filesystems. Reading the Vivo files will require a userspace EROFS reader. The next runtime milestone remains [generic Android 15](#generic-android-15-plan) in separate storage.
+
 ## 0.8 · Stream large OTA operations
 
 **Meizu result in [0.7](https://github.com/winzie-snow/OriginDroid/actions/runs/52563264341).** The selected PD2309 package reported a full v2 payload with no previous-image reference, 4,096-byte blocks, 38 partitions, and ART and runtime APEX entries. Operation 14 appeared on every partition. The Android targets reported 234 such writes plus one raw write for system, 10 each for system_ext and product, 97 for vendor, and one for odm. That explains the unknown code in 0.6. All five first writes hit the decoded-size guard in 0.7 before the native decoder ran. No header was read and no target hash was checked. These observations do not establish corrupt input, a particular codec, the on-disk APEX layout or an OriginOS edition.
 
 **Fix.** The old Kotlin and JNI paths required complete buffers of at most 16 MiB. Native and raw reads now use reusable 256 KiB chunks. A single Zstandard frame may use up to a 64 MiB decoder window. Encoded and decoded raw or compressed writes are each limited to 128 MiB. The reader rejects extra frames, truncated data, output length mismatches, missing ranges, unexpected dictionary requirements and digest mismatches. Cancellation, read failures and decoding errors release the native stream. Only the first 4,100 bytes are retained for format detection, and the header is published after that operation passes. The full pass computes the image hash in target order and reports errors by block. No firmware files are written or executed.
 
-**Evidence and limits.** The reported sizes and counts fit a 32 MiB split with a shorter final operation. The test suite models that split, including the exact 24,150,016-byte odm size. It uses generated content and an assumed raw tail for system. The real split and codec still require a phone result. A separate local Linux check exercised the pinned decoder against independently compressed data, including 33,555,210 bytes of input for a 33,554,432-byte output, incorrect sizes, truncation, trailing data, cancellation and retry. No phone firmware was used. The Android 13 guest path is unchanged.
+**Evidence and limits.** The reported sizes and counts fit a 32 MiB split with a shorter final operation. The test suite models that split, including the exact 24,150,016-byte odm size. It uses generated content and an assumed raw tail for system. See the 0.9 section for the subsequent phone results. The exact placement of the raw write remains unknown. A separate local Linux check exercised the pinned decoder against independently compressed data, including 33,555,210 bytes of input for a 33,554,432-byte output, incorrect sizes, truncation, trailing data, cancellation and retry. No phone firmware was used. The Android 13 guest path is unchanged.
 
 **Phone test.** Install **OriginDroid Test 0.8** (`dev.winzie.origindroid.runtime.test08`) alongside the existing apps. Leave 0.5 and its working guest in place. From Firmware choose the original Vivo ZIP. Tap **Check image hashes** when available and wait for the result. Review and send **Copy preview** privately. If no check is offered, send the first preview. No uninstall, .vrom import or Start is necessary. The next runtime target remains [generic Android 15](#generic-android-15-plan). SHA-256 matches against an embedded manifest cannot demonstrate authenticity, host compatibility or an OriginOS boot.
 

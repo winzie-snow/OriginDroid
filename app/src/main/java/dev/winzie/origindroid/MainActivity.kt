@@ -92,7 +92,7 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test08")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test09")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
@@ -233,7 +233,7 @@ private fun App(model: GuestModel) {
                     1 -> {
                         item {
                             Panel("Inspect a local file") {
-                                Text("Select your local OTA ZIP, payload.bin or image. The preview checks the first write of each supported Android image and leaves the file unchanged.")
+                                Text("Choose a local file. For the X100 OTA, look under vendor for the automatic block 196608 check. The file stays unchanged.")
                                 Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Choose firmware file") }
                                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 if (checkJob != null) {

@@ -14,9 +14,14 @@ private const val IMAGE_LIMIT = 24L * 1024 * 1024 * 1024
 internal class OtaFile(private val file: FileChannel, private val start: Long, private val length: Long) {
     init { require(length >= 0 && start >= 0 && start <= file.size() - length) }
 
+    fun documentOffset(at: Long): Long {
+        require(at in 0..length)
+        return start + at
+    }
+
     fun read(at: Long, buffer: ByteBuffer) {
         require(buffer.position() == 0 && at in 0..length - buffer.remaining())
-        val spot = start + at
+        val spot = documentOffset(at)
         while (buffer.hasRemaining()) {
             if (file.read(buffer, spot + buffer.position()) <= 0) throw IOException("Short read")
         }
@@ -32,11 +37,25 @@ private object OtaZstd {
 internal class ImageCheck(val writes: List<Write> = emptyList(), val reason: String? = null)
 private class Unreadable(val reason: String) : Exception(reason)
 
-/** The same two buffers are reused across all operations and all selected images. */
+/** Reuse scratch buffers across all operations and all selected images. */
 private class Scratch {
     val encoded by lazy { ByteBuffer.allocateDirect(IO_BYTES) }
     val decoded by lazy { ByteBuffer.allocateDirect(IO_BYTES) }
+    val recheck by lazy { ByteBuffer.allocate(64 * 1024) }
     val zeros by lazy { ByteArray(IO_BYTES) }
+}
+
+// Compare all 32 bytes. A consistent reread alone never counts as a manifest match.
+private class EncodedCheck(first: ByteArray, second: ByteArray, private val expected: ByteArray?) {
+    private val stable = MessageDigest.isEqual(first, second)
+    val matches = stable && expected != null && MessageDigest.isEqual(first, expected)
+
+    fun report(): String = "Encoded SHA-256 • " + when {
+        !stable -> "reads differ. Recheck a local copy."
+        expected == null -> "reads agree, no operation hash in manifest"
+        matches -> "both reads match manifest"
+        else -> "both reads agree but differ from manifest"
+    }
 }
 
 private class OperationStream(
@@ -44,24 +63,56 @@ private class OperationStream(
     private val write: Write, private val expected: Long, private val digest: MessageDigest?,
     private val tick: ((Long) -> Unit)?
 ) {
-    private val encodedHash = write.hash?.let { MessageDigest.getInstance("SHA-256") }
+    private val encodedHash = MessageDigest.getInstance("SHA-256")
+    private var observed: ByteArray? = null
     private val header = if (write.first == 0L) ByteBuffer.allocate(4100) else null
     private var read = 0L
     private var produced = 0L
 
-    // Called synchronously by ota_zstd.c and by the raw path.
-    fun fill(count: Int) {
+    private fun readInput(count: Int) {
         require(count in 1..IO_BYTES && count <= write.length - read)
         val input = scratch.encoded
         input.clear()
         input.limit(count)
         file.read(origin + read, input)
         read += count
-        if (encodedHash != null) {
-            encodedHash.update(input.duplicate())
-            if (read == write.length && !MessageDigest.isEqual(encodedHash.digest(), write.hash))
-                throw Unreadable("operation SHA-256 mismatch")
+        encodedHash.update(input.duplicate())
+        if (read == write.length) observed = encodedHash.digest()
+    }
+
+    // Called synchronously by ota_zstd.c and by the raw path.
+    fun fill(count: Int) {
+        readInput(count)
+        if (read == write.length && write.hash != null && !MessageDigest.isEqual(requireNotNull(observed), write.hash))
+            throw Unreadable("operation SHA-256 mismatch")
+    }
+
+    // A decoder can fail before asking for the last input chunk. Finish hashing
+    // that same read without feeding more bytes into the target digest.
+    fun finishInput(step: () -> Unit): ByteArray {
+        require(write.code == 0 || write.code == 14)
+        while (read < write.length) {
+            step()
+            readInput(minOf(IO_BYTES.toLong(), write.length - read).toInt())
         }
+        return requireNotNull(observed)
+    }
+
+    // Independently reread the complete range with a smaller heap buffer.
+    fun checkInput(step: () -> Unit): EncodedCheck {
+        val first = finishInput(step)
+        val other = MessageDigest.getInstance("SHA-256")
+        val buffer = scratch.recheck
+        var pos = 0L
+        while (pos < write.length) {
+            step()
+            buffer.clear()
+            buffer.limit(minOf(buffer.capacity().toLong(), write.length - pos).toInt())
+            file.read(origin + pos, buffer)
+            pos += buffer.remaining()
+            other.update(buffer)
+        }
+        return EncodedCheck(first, other.digest(), write.hash)
     }
 
     fun accept(count: Int) {
@@ -96,7 +147,8 @@ private class OperationStream(
             }
             14 -> {
                 val failure = OtaZstd.decode(this, scratch.encoded, scratch.decoded, write.length, expected)
-                if (failure != null) throw Unreadable("#14 failed Zstandard check • $failure")
+                if (failure != null) throw Unreadable("#14 failed Zstandard check • $failure " +
+                    "(received $read of ${write.length} bytes, emitted $produced)")
             }
             else -> throw Unreadable("unsupported operation #${write.code}")
         }
@@ -167,6 +219,47 @@ internal class ImageReader(private val file: OtaFile, private val start: Long,
         }
     }
 
+    private fun range(write: Write): String {
+        val from = file.documentOffset(start + write.offset)
+        return "block ${write.first} • #${write.code} • document bytes $from–${from + write.length - 1} " +
+            "• ${write.length} encoded bytes • ${write.blocks * block} target bytes"
+    }
+
+    /** Isolate the reported operation. This is never a whole-image verdict. */
+    fun probeVendor(plan: ImageCheck, lines: MutableList<String>) {
+        // Meizu, PD2309 0.8 report. Use the destination from the manifest,
+        // never a guessed operation index or a byte offset in the archive.
+        val write = plan.writes.singleOrNull { it.first == 196608L }
+        if (block != 4096L || plan.reason != null || write == null || write.code != 14) {
+            lines += "  Vendor check • no matching #14 operation at block 196608"
+            return
+        }
+        lines += "  Vendor check • ${range(write)}"
+        fun fresh() = OperationStream(file, start + write.offset, scratch, write, block * write.blocks, null, null)
+        try {
+            val input = fresh().checkInput {}
+            lines += "  ${input.report()}"
+            if (!input.matches) {
+                lines += "  Zstandard • skipped because the input could not be verified"
+                return
+            }
+            // Use a new stream, including its ordinary input hash and size checks.
+            val attempt = fresh()
+            try {
+                attempt.run()
+                lines += "  Zstandard • exact output length for this operation only"
+            } catch (e: Unreadable) {
+                lines += "  Decode • ${e.reason}"
+                val same = MessageDigest.isEqual(attempt.finishInput {}, requireNotNull(write.hash))
+                lines += "  Decoder input • " + if (same) "matches manifest" else "changed on third read"
+            }
+        } catch (_: IOException) {
+            lines += "  Vendor check • document read failed"
+        } catch (_: LinkageError) {
+            lines += "  Vendor check • decoder not loaded"
+        }
+    }
+
     /** Stream in target order. A match covers all target bytes, including explicit zero fills. */
     fun verify(image: ImagePlan, check: ImageCheck, progress: (String) -> Unit, lines: MutableList<String>): Boolean {
         val target = requireNotNull(image.hash)
@@ -180,7 +273,21 @@ internal class ImageReader(private val file: OtaFile, private val start: Long,
                 val op = OperationStream(file, start + write.offset, scratch, write, count, digest) { pos ->
                     progress("Checking ${image.name} · ${(done + pos) * 100 / total}%")
                 }
-                op.run()?.let { lines += "  $it" }
+                try {
+                    op.run()?.let { lines += "  $it" }
+                } catch (e: Unreadable) {
+                    // Preserve the original failure even if a reread succeeds.
+                    if (write.code == 14 || write.code == 0) {
+                        lines += "  Failed operation • ${range(write)}"
+                        try {
+                            val input = op.checkInput { progress("Rechecking ${image.name} · block ${write.first}") }
+                            lines += "  ${input.report()}"
+                        } catch (_: IOException) {
+                            lines += "  Encoded SHA-256 • document read failed"
+                        }
+                    }
+                    throw e
+                }
                 done += count
             }
             if (done == total && MessageDigest.isEqual(digest.digest(), target)) null else "target image mismatch"

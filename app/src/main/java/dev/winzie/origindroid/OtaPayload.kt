@@ -119,9 +119,10 @@ internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<Str
         val device = metadata["pre-device"] ?: metadata["post-device"]
         val build = metadata["post-build"]
         val target = device ?: build?.substringBefore(':')?.substringAfterLast('/')
+        val isX100 = target != null && x100.containsMatchIn(target)
         add("Device • " + when {
             target == null -> "Unknown"
-            x100.containsMatchIn(target) -> "vivo X100 China ($target)"
+            isX100 -> "vivo X100 China ($target)"
             else -> target
         })
         val api = metadata["post-sdk-level"]
@@ -153,7 +154,7 @@ internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<Str
                 val payload = Payload()
                 payload.read(data)
                 val start = 24L + size + signature
-                canVerify = payload.report(base, location, start, length - start, progress, this)
+                canVerify = payload.report(base, location, start, length - start, progress, this, isX100)
             } catch (cancel: java.util.concurrent.CancellationException) {
                 throw cancel
             } catch (_: Exception) {

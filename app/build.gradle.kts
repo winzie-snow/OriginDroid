@@ -15,15 +15,15 @@ android {
         manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8-native"
+        versionCode = 9
+        versionName = "0.9-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // Temporary independent test install. CI uses disposable debug keys.
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".test08"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.8"
+        applicationIdSuffix = ".test09"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.9"
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } }

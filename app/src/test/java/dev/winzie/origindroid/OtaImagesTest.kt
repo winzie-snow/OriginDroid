@@ -39,7 +39,7 @@ class OtaImagesTest {
     // Standard one-frame Zstandard stream, one uncompressed 4 KiB block.
     private val frame = byteArrayOf(40, -75, 47, -3, 96, 0, 15, 1, -128, 0) + erofs
 
-    private fun preview(data: ByteArray, stored: Boolean? = null,
+    private fun preview(data: ByteArray, stored: Boolean? = null, device: String? = null,
                         progress: ((String) -> Unit)? = {}): Inspection {
         val file = File.createTempFile("od-img", ".test")
         try {
@@ -54,6 +54,11 @@ class OtaImagesTest {
                 zip.putNextEntry(item)
                 zip.write(data)
                 zip.closeEntry()
+                if (device != null) {
+                    zip.putNextEntry(ZipEntry("META-INF/com/android/metadata"))
+                    zip.write("pre-device=$device\npost-sdk-level=35\n".toByteArray())
+                    zip.closeEntry()
+                }
             }
             val original = file.readBytes()
             val result = file.inputStream().use {
@@ -83,7 +88,7 @@ class OtaImagesTest {
         }
         assertEquals(4, calls.size)
         assertTrue(calls.all { "system" in it || "vendor" in it })
-        assertFalse("Verified 2" in preview(data, true, null).details.joinToString())
+        assertFalse("Verified 2" in preview(data, true, progress = null).details.joinToString())
     }
 
     @Test fun detectsBlobAndTargetCorruptionIndependently() {
@@ -135,6 +140,10 @@ class OtaImagesTest {
             }
             val lines = file.inputStream().use { requireNotNull(inspectSeekable(it.channel) {}).details }
             assertTrue(lines.joinToString(), lines.any { "Verified 1 of 1" in it })
+            RandomAccessFile(file, "rw").use { it.seek(head.size + offset); it.write(7) }
+            val bad = file.inputStream().use { requireNotNull(inspectSeekable(it.channel) {}).details }
+            assertTrue(bad.any { "document bytes ${head.size + offset}–${head.size + offset + 4095}" in it })
+            assertTrue(bad.any { "both reads agree but differ from manifest" in it })
         } finally { file.delete() }
     }
 
@@ -195,7 +204,7 @@ class OtaImagesTest {
             manifest.write(image(name, bytes, target.digest(), ops.toByteArray()))
         }
         val dataFile = payload(manifest.toByteArray(), data.toByteArray())
-        val sample = preview(dataFile, true, null)
+        val sample = preview(dataFile, true, progress = null)
         assertTrue(sample.details.joinToString(), sample.canVerify)
         assertEquals(5, sample.details.count { "Zstandard decoded" in it })
         assertTrue(sample.details.any { "24150016 target bytes" in it })
@@ -258,5 +267,85 @@ class OtaImagesTest {
             op(14, 0, large, count = 129L * n / 4096)), large))
         assertFalse(limit.canVerify)
         assertTrue(limit.details.any { "exceeds 128 MiB" in it })
+    }
+
+    // A small stored ZIP places the failed write before the first one in the
+    // manifest and file. Destination block 196608 follows a synthetic zero run.
+    private fun vendorFixture(input: ByteArray, original: ByteArray? = input): ByteArray {
+        val dest = 196608L
+        val tested = if (original != null) op(14, dest, original, count = 256)
+            else op(14, dest, count = 256, extra = scalar(3, input.size.toLong()))
+        val ops = tested + op(6, 1, count = dest - 1) + op(14, 0, frame, input.size.toLong())
+        val vendor = image("vendor", (dest + 256) * 4096, hash(ext), ops)
+        return payload(vendor, input + frame)
+    }
+
+    private fun brokenBlock(valid: ByteArray) = valid.clone().apply {
+        // Reserved block type in the fourth literal block. The decoder fails
+        // during its second read, well before the end of the encoded range.
+        this[9 + 3 * (128 * 1024 + 3)] = 6
+    }
+
+    @Test fun automaticallyChecksOnlyTheX100VendorWriteAndNeverCountsItAsVerified() {
+        val bytes = frameOf(1024 * 1024, 7, literal = true)
+        val data = vendorFixture(bytes)
+        val report = preview(data, true, "PD2309", null).details.joinToString()
+        for (s in listOf("Vendor check • block 196608", "both reads match manifest",
+            "exact output length for this operation only", "Whole-image check available"))
+            assertTrue(report, s in report)
+        assertFalse(report, "Verified" in report || "matches target image" in report)
+        assertFalse(preview(data, true, "other", null).details.any { "Vendor check" in it })
+        val missing = preview(vendorFixture(bytes, null), true, "PD2309", null).details.joinToString()
+        assertTrue(missing, "no operation hash" in missing && "skipped" in missing)
+        val bad = preview(vendorFixture(brokenBlock(bytes), bytes), true, "V2309A", null).details.joinToString()
+        assertTrue(bad, "differ from manifest" in bad && "skipped" in bad)
+        assertFalse(bad, "exact output length" in bad)
+    }
+
+    @Test fun completesHashAfterEarlyDecoderFailureAndKeepsOtherImagesIndependent() {
+        val good = frameOf(1024 * 1024, 3, literal = true)
+        val bad = brokenBlock(good)
+        val others = listOf("system", "system_ext", "product", "odm").map {
+            part(it, ext, op(0, 0, ext, bad.size.toLong()))
+        }.reduce { a, b -> a + b }
+        val vendor = image("vendor", (196608L + 256) * 4096, hash(ext),
+            op(6, 0, count = 196608) + op(14, 196608, good, count = 256))
+        val data = payload(others + vendor, bad + ext)
+        val report = preview(data, true, "PD2309").details.joinToString()
+        for (s in listOf("received 524288 of ${good.size}", "Data corruption detected",
+            "both reads agree but differ from manifest", "at destination block 196608", "Verified 4 of 5"))
+            assertTrue(report, s in report)
+        assertFalse("Vendor check" in report)
+    }
+
+    @Test fun aMatchingOperationHashDoesNotExcuseAnInvalidZstdFrame() {
+        val bad = brokenBlock(frameOf(1024 * 1024, 2, literal = true))
+        val quick = preview(vendorFixture(bad), true, "PD2309", null).details.joinToString()
+        assertTrue(quick, "both reads match manifest" in quick && "failed Zstandard" in quick)
+        assertTrue(quick, "Decoder input • matches manifest" in quick)
+        val data = payload(image("vendor", 1048576L, hash(ext), op(14, 0, bad, count = 256)), bad)
+        val full = preview(data).details.joinToString()
+        assertTrue(full, "both reads match manifest" in full && "Verified 0 of 1" in full)
+        assertThrows(CancellationException::class.java) {
+            preview(data) { if ("Rechecking" in it) throw CancellationException() }
+        }
+    }
+
+    @Test fun providerChangesBetweenReadsNeverTurnFailureIntoSuccess() {
+        val file = File.createTempFile("od-reread", ".test")
+        try {
+            val wrong = ext.clone().apply { this[0] = 7 }
+            file.writeBytes(payload(part("vendor", ext, op(0, 0, ext)), wrong))
+            val lines = file.inputStream().use { stream ->
+                requireNotNull(inspectSeekable(stream.channel) { status ->
+                    if ("Rechecking" in status) RandomAccessFile(file, "rw").use {
+                        it.seek(it.length() - ext.size)
+                        it.write(ext)
+                    }
+                }).details.joinToString()
+            }
+            assertTrue(lines, "reads differ" in lines && "operation SHA-256 mismatch" in lines)
+            assertTrue(lines, "Verified 0 of 1" in lines)
+        } finally { file.delete() }
     }
 }
