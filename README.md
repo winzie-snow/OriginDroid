@@ -1,6 +1,6 @@
 # OriginDroid
 
-OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **This build tests Android 13 only.** The Meizu 0.4 log traced the Zygote failure to the kernel's optional tracing marker. **Version 0.5 makes both marker paths unavailable to the primary Zygote writer.** The first system_server launch, usable home screen and touch still need confirmation on the phone.
+OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **[OriginDroid 0.5](https://github.com/winzie-snow/OriginDroid/actions/runs/52512438210) booted Android 13 on this phone.** The owner confirmed the home screen, guest app drawer, Settings, scrolling and Home navigation. A clean stop and another start are still unverified. See the [Android 15 plan](HANDOFF.md#generic-android-15-plan) for the next experiment.
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
@@ -10,7 +10,7 @@ It runs guest ARM64 instructions directly on the host CPU, inside the ordinary a
 2. Open **OriginDroid → Containers → Import .vrom → Choose .vrom**. Pick your trusted `Waydroid-13-arm64-only.vrom` from Downloads. Import creates one private container and leaves the original alone. Allow roughly 12 GB free for import, extraction and guest data.
 3. Tap **Start** and stay in the app. Initial extraction and compilation can take several minutes. The guest init timeout is 15 minutes after preparation. The animation and the Android completion signal are separate from a usable home screen.
 4. If Zygote aborts, wait about 10 seconds for the extra sample. Tap **Share logs**, review the text, then tap **Share logs** to choose a destination. The latest report is available from Containers after the guest stops. Share it before the next Start replaces it.
-5. If you see a launcher, open the guest Settings and scroll. Tap **Stop** and check that the container returns to Ready. Report the last screen, touch response and stop result.
+5. At the guest home screen, swipe up, open Settings, scroll and tap the guest Home circle. Save any report you want to keep before the next session. Tap **Stop**, wait for **Ready**, then **Start** the same container and check the home screen again.
 
 The guest shares the app's permissions. Use a trusted, non-sensitive test image. Checksums from the archive detect accidental corruption. They do not authenticate its publisher. The log filter is best effort. Review reports privately before sharing. No automatic uploads or network permission are needed.
 
