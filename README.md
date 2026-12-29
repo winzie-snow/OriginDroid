@@ -1,6 +1,6 @@
 # OriginDroid
 
-OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **[OriginDroid 0.5](https://github.com/winzie-snow/OriginDroid/actions/runs/52512438210) booted Android 13 on this phone.** The owner confirmed the home screen, guest app drawer, Settings, scrolling and Home navigation. A clean stop and another start are still unverified. See the [Android 15 plan](HANDOFF.md#generic-android-15-plan) for the next experiment.
+OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **[OriginDroid 0.5](https://github.com/winzie-snow/OriginDroid/actions/runs/52512438210) booted Android 13 on this phone.** The owner confirmed the home screen, guest app drawer, Settings, scrolling and Home navigation. The same container restarted without reimporting the package, and touch worked again. Both phone reports reached Android startup completion. The second recorded a clean stop. See the [Android 15 plan](HANDOFF.md#generic-android-15-plan) for the next experiment.
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 

@@ -6,13 +6,24 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 ## Android 13 phone result · 0.5
 
-On the Meizu Lucky 08 running Android 15, the owner provided a screenshot of the Android 13 launcher inside OriginDroid and the app's startup completion message. This run progressed past the earlier Zygote failure. The owner also confirmed swiping up in the guest, opening Settings, scrolling and returning Home. This meets the project’s usable-launcher definition of a successful Android 13 boot. Clean shutdown and another start of this container still need confirmation.
+On the Meizu Lucky 08 running Android 15, the owner provided a screenshot of the Android 13 launcher inside OriginDroid and the app's startup completion message. This run progressed past the earlier Zygote failure. The owner also confirmed swiping up in the guest, opening Settings, scrolling and returning Home. This meets the project’s usable-launcher definition of a successful Android 13 boot. The owner confirmed that **Stop → Start** returned the same container to a responsive launcher without another import. Touch still worked after the restart. Persistence of individual files and settings across upgrades has not been tested.
+
+### Two private phone reports
+
+Both 0.5 sessions showed the two expected trace marker decisions, a distinct primary Zygote creating its own system_server, entry into Java SystemServer, a displayed frame and the guest init action for `sys.boot_completed=1`. Neither contained the earlier Zygote abort. The times below are measured from the app's Start event to each observed event, rounded to 0.1 seconds. They measure the startup signal separately from interaction.
+
+| Run | First recorded frame | Android startup signal | End of report |
+| --- | ---: | ---: | --- |
+| First | 21.2 s | 42.9 s | Captured before Stop |
+| Second | 20.9 s | 49.3 s | Engine reported `stopped`, then `Session ended`. Wayland stopped after 952 frames. |
+
+The first report ends during the running session. The second confirms an orderly engine stop. The owner supplied the evidence of same-container reuse and responsive input. The reports still show a statsd linker error in both runs and a dex2oat64 linker error in the first. Neither prevented these boots. Leave those services alone unless they block a verified use case. Keep raw reports and screenshots private.
 
 The app displays the completion message after the driver reads the engine's boot marker. The pinned [guest init rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L142-L143) writes that marker when `sys.boot_completed=1`. Preparation clears the old marker. The screenshot is phone evidence, separate from CI, and does not establish the precise kernel policy behind the earlier denial.
 
 The phone result is associated with [the 0.5 build](https://github.com/winzie-snow/OriginDroid/actions/runs/52512438210) from [91f3f8d](https://github.com/winzie-snow/OriginDroid/commit/91f3f8dbda0712380f50bd7b500812e562c7a997). Its APK SHA-256 is `35e9e75970c4a3dbbfa4fbfc0581c8d8d6a37c26218c1e73a966ed3caae61de5`. The build passed native checks and 17 JVM tests. The optional full-size import test was skipped in this run. Keep this build as the Android 13 reference. Later CI runs may use different debug signing certificates.
 
-Keep the installed 0.5 APK and existing container. Save the reviewed report privately via **Share logs** before the next Start overwrites it. Tap **Stop**, wait for **Ready**, then tap **Start** on the same container. Check that the launcher returns and touch still works. No reinstall or reimport is needed for this test.
+Keep the installed 0.5 APK and existing container. No reinstall or reimport is needed. Use the confirmed restart behavior as a regression test.
 
 ## 0.5 · Keep the optional trace marker out of primary Zygote
 
@@ -72,6 +83,8 @@ The earlier statsd linker failure for `libstatssocket.so` belongs to another pro
 
 The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the working APK and image pair as a reference. The next test targets a generic Android 15 ARM64 guest before any Vivo-specific work.
 
+**First compatibility check.** The [Android 15 QPR2 ARM64 target](https://github.com/aosp-mirror/platform_build/blob/android15-qpr2-release/target/product/aosp_arm64.mk) inherits [generic_system.mk](https://github.com/aosp-mirror/platform_build/blob/android15-qpr2-release/target/product/generic_system.mk#L25), which enables [updatable APEX packages](https://github.com/aosp-mirror/platform_build/blob/android15-qpr2-release/target/product/updatable_apex.mk). Android 15 [deprecates flattened APEX](https://source.android.com/docs/core/ota/apex#flattened-apex). The existing guest preparation links entries from `/system/apex` into `/apex`. A link to an archive cannot provide the files inside it. Inspect the actual system image for the runtime and ART modules, including whether each is an expanded directory or an APEX or compressed APEX package. This is a source-level compatibility risk. The candidate image layout has not been verified.
+
 1. **Select a system image.** [Waydroid upstream](https://github.com/waydroid/waydroid) describes Android 13. A candidate to evaluate is the ARM64 AOSP variant of [Android 15 QPR2](https://developer.android.com/topic/generic-system-image/releases) without Google services, build `BP1A.250405.005.C1`. Google lists `aosp_arm64-exp-BP1A.250405.005.C1-13151952-61d23231.zip` with SHA-256 `61d232315ad773bd4820c76c175efe6a61cd8a9a257508db588032be213e15f7`. This is a reference candidate only. No image was downloaded, packaged or booted. Use a lawfully obtained image for offline inspection. Never flash the phone.
 2. **Check compatibility offline.** Inspect the system build properties, raw or sparse filesystem, ARM64 init and linker, APEX layout and zygote64 service. The pinned [preparation code](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L389-L440) extracts ext filesystems, requires a system-as-root layout and prepares flattened APEX directories. Verify the [vendor interfaces](https://source.android.com/docs/core/tests/vts/gsi) against the vendor manifest and compatibility matrix. Treat the baseline Waydroid vendor as an untested candidate. Verify its composer, gralloc and input services can work with the new framework. A GSI alone is insufficient for this engine.
 3. **Protect 0.5 data.** The extractor can remove the existing guest data when the image stamp changes. Never replace images in the `guest13` directory. Use isolated staging and storage for the experiment in OriginDroid. [Vrom.kt](app/src/main/java/dev/winzie/origindroid/Vrom.kt) accepts only the verified Android 13 package shape today. Keep it strict until real Android 15 inputs and validation tests exist. Preserve the rootless, native ARM64, no-ramdisk path.
@@ -79,8 +92,8 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 
 ## Next steps in order
 
-1. Test Stop and another Start using the existing Android 13 container. Keep the first failure report if a regression appears.
-2. Retain the confirmed Android 13 behavior as a regression test. Use an interactive launcher as the boot criterion.
+1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
+2. Inspect the generic Android 15 image and candidate vendor offline, starting with filesystem and APEX layout.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Inventory a legally obtained full Vivo firmware offline. Compare framework, SystemUI, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.
