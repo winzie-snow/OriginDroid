@@ -115,3 +115,29 @@ class LogTests(unittest.TestCase):
         for invalid in ["0", "65536", "123456", "-1", "192.0.2.4:5000", "", "a"]:
             with self.assertRaises(ValueError):
                 logs.loopback(invalid)
+
+    @patch("builtins.print")
+    @patch.object(logs.subprocess, "run")
+    @patch("builtins.input", side_effect=[
+        "012345", "192.0.2.4", "192.0.2.4:43210", "123456", "192.0.2.4:54321",
+    ])
+    def test_recover_from_code_and_ip_alone_without_restarting(self, prompt, run, output):
+        self.assertEqual(logs.connect_phone(), ("-s", "127.0.0.1:54321"))
+        self.assertEqual([c.args[0] for c in run.call_args_list], [
+            ["adb", "pair", "127.0.0.1:43210"], ["adb", "connect", "127.0.0.1:54321"]])
+        self.assertEqual(prompt.call_count, 5)
+        self.assertNotIn("012345", str(output.call_args_list))
+        self.assertNotIn("123456", str(output.call_args_list))
+
+    @patch.object(logs.subprocess, "run")
+    @patch("builtins.input", side_effect=["", "badhost:1234", "192.0.2.4:0", "[::1]:54321"])
+    def test_paired_skip_and_retry_main_page(self, prompt, run):
+        self.assertEqual(logs.connect_phone(), ("-s", "127.0.0.1:54321"))
+        run.assert_called_once_with(["adb", "connect", "127.0.0.1:54321"], check=True, timeout=20)
+
+    @patch.object(logs.subprocess, "run")
+    @patch("builtins.input", side_effect=["43210", "43211", "54321"])
+    def test_new_pairing_port_after_failed_adb_pair(self, prompt, run):
+        run.side_effect = [logs.subprocess.CalledProcessError(1, "adb"), None, None]
+        self.assertEqual(logs.connect_phone(), ("-s", "127.0.0.1:54321"))
+        self.assertEqual(run.call_args_list[1].args[0], ["adb", "pair", "127.0.0.1:43211"])

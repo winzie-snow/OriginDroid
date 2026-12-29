@@ -7,6 +7,7 @@ Review the local file before sharing. No output is uploaded.
 """
 import argparse
 from datetime import datetime, timezone
+from ipaddress import ip_address
 from pathlib import Path
 import re
 import subprocess
@@ -27,13 +28,50 @@ def loopback(port):
     return "127.0.0.1:" + port
 
 
+def phone_endpoint(*, pairing):
+    """Accept the phone's printed address, but only ever connect to this phone."""
+    if pairing:
+        print("1/3  Open 'Pair with device'. Look BELOW the six-digit code.")
+        print("Already paired? Press Enter to skip to step 3.")
+        prompt = "Popup IP address & Port (or port alone): "
+    else:
+        print("3/3  Return to the main Wireless debugging page.")
+        prompt = "Main page IP address & Port (or port alone): "
+    while True:
+        value = input(prompt).strip()
+        if not value and pairing:
+            return None
+        if re.fullmatch(r"[0-9]{6}", value):
+            print("That looks like a pairing code. Only enter it when ADB asks for the code.")
+            continue
+        host, sep, port = value.rpartition(":")
+        try:
+            if sep:
+                host = host.strip()
+                if host.startswith("[") and host.endswith("]"):
+                    host = host[1:-1]
+                elif ":" in host:
+                    raise ValueError
+                ip_address(host)
+            return loopback(port.strip())
+        except ValueError:
+            print("Include the numbers after the colon, e.g. 192.0.2.1:43210 or 43210.")
+
+
 def connect_phone():
-    """Termux only. Let adb prompt for the pairing code. Never collect or save it."""
+    """Termux only. Let ADB handle the pairing code directly."""
     print("Use split screen with Android's Wireless debugging settings on this phone.")
-    port = input("Pairing port from 'Pair device with pairing code' (Enter if already paired): ").strip()
-    if port:
-        subprocess.run(["adb", "pair", loopback(port)], check=True)
-    target = loopback(input("Connection port on the main Wireless debugging page: ").strip())
+    while True:
+        endpoint = phone_endpoint(pairing=True)
+        if endpoint is None:
+            break
+        print("2/3  Enter the six-digit code in ADB. Keep it private.", flush=True)
+        try:
+            subprocess.run(["adb", "pair", endpoint], check=True)
+            break
+        except subprocess.CalledProcessError:
+            print("Pairing failed. Reopen the popup for a fresh address and code.")
+    target = phone_endpoint(pairing=False)
     subprocess.run(["adb", "connect", target], check=True, timeout=20)
     return ("-s", target)
 
@@ -213,5 +251,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit("\nCapture cancelled.")
     except (OSError, ValueError, RuntimeError, EOFError, subprocess.SubprocessError) as error:
         sys.exit(f"Capture stopped: {error}")
