@@ -28,9 +28,16 @@ with tempfile.TemporaryDirectory() as directory:
     engine = root / "tawcroot"
     flags = ["cc", "-std=gnu11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror",
              "-I", engine / "include"]
-    subprocess.run(flags + ["-ffreestanding", "-fsyntax-only", engine / "src/syscalls_fd.c",
-                            engine / "src/syscalls_fs.c"], check=True)
+    for unit in ("origin_trace", "syscalls_fd", "syscalls_fs", "rescue", "loader_exec", "binder", "filter"):
+        subprocess.run(flags + ["-ffreestanding", "-fno-strict-aliasing", "-Wframe-larger-than=1024",
+                                "-c", engine / f"src/{unit}.c", "-o", root / f"{unit}.o"], check=True)
     binary = root / "check-fd"
     subprocess.run(flags + ["tests/guest_fd.c", engine / "src/strings.c", engine / "src/dirent_filter.c",
                             "-o", binary], check=True)
     subprocess.run([binary, root], check=True, timeout=20)
+    trace = root / "trace"
+    trace.mkdir()
+    copy = "-DORIGIN_FIXTURE_COPY" if "--fixture-copy" in sys.argv else engine / "src/usercopy.c"
+    subprocess.run(flags + ["tests/trace_fd.c", engine / "src/origin_trace.c", engine / "src/strings.c",
+                            engine / "src/filter_build.c", copy, "-o", binary], check=True)
+    subprocess.run([binary, trace], check=True, timeout=20)

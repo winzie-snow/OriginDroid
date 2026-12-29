@@ -13,7 +13,71 @@ private val secret = Regex("""(?i)\b(password|access_token|authorization|cookie|
 private val reason = Regex("""(?i)abort message|check failed|JNI DETECTED|assertion .*failed|cannot link executable|fatal exception|failed to create .*vm|could not create .*vm|runtime aborting""")
 private val interesting = Regex("""(?i)zygote|app_process|SIGABRT|fatal signal|tombston|libart\.so|libandroid_runtime|AndroidRuntime|system_server|servicemanager|systemserver|surfaceflinger|boot_completed|bootanim|dex2oat|linker|#0[0-8] pc""")
 private val zygoteAbort = Regex("""(?i)(?:service 'zygote(?:64)?'.*received signal 6\b|fatal signal 6\b.*zygote|zygote.*SIGABRT)""")
-private val fdEvent = Regex("""origin-fd pid=\d+ action=(?:scan|stale|fstat|fstatat) fd=\d+ errno=\d+ getfd=-?\d+ result=-?\d+""")
+// The private engine file uses hex for untrusted byte strings. Never append
+// arbitrary fields from that file to a report, even if the prefix is valid.
+private val fdEvent = Regex("""^origin-fd pid=\d{1,10} action=(?:scan|stale|fstat|fstatat) fd=\d{1,10} errno=\d{1,10} getfd=-?\d{1,10} result=-?\d{1,20}(?= |$)""")
+private val fdNumber = Regex("""-?\d{1,20}""")
+private val fdNumbers = setOf("from", "extra", "missed", "match", "link_rc", "info_rc", "read_error",
+    "limited", "opened_rc", "request_rc", "atflags", "atpath_rc")
+private val fdSources = setOf("unknown", "inherited", "openat", "memfd_create", "socket", "accept",
+    "accept4", "eventfd2", "epoll_create1", "timerfd_create", "inotify_init1", "dup", "dup3",
+    "fcntl_dup", "socketpair", "pipe2", "scm_rights", "binder_rights")
+private val fdPaths = setOf("requestHex", "routeHex", "openedHex", "linkHex", "guestHex", "socketHex",
+    "socketGuestHex", "atpathHex")
+private val fdInfo = Regex("""(pos|flags|mnt_id|ino|eventfd-count|eventfd-id|eventfd-semaphore|clockid|ticks|settime flags|sigmask|Pid|NSpid|size|count|seals|tfd):\s*(-?(?:0x)?[0-9a-fA-F]{1,24})(?:\s.*)?""")
+private val appRoot = Regex("""^/data/(?:user(?:_de)?/\d+|data)/dev\.winzie\.origindroid\.runtime(?=/|$)""")
+private val userData = Regex("""/(?:storage|sdcard|mnt/(?:user|media_rw|runtime)|data/(?:media|data|user(?:_de)?|app|misc_ce|misc_de|system_ce|system_de)|home)(?=/|$).*""")
+private val token = Regex("""(?i)\b(?:[a-f0-9]{24,}|[a-z0-9_-]{40,})\b""")
+
+private fun decodeField(value: String): String? {
+    if (value.length !in 2..8192 || value.length % 2 != 0) return null
+    val data = ByteArray(value.length / 2)
+    for (i in data.indices) {
+        val hi = value[2 * i].digitToIntOrNull(16) ?: return null
+        val lo = value[2 * i + 1].digitToIntOrNull(16) ?: return null
+        data[i] = (hi * 16 + lo).toByte()
+    }
+    return String(data, Charsets.UTF_8)
+}
+
+private fun diagnosticPath(value: String): String {
+    // Keep the runtime's rootfs prefix and the guest system path. Never
+    // include a personal filename, another app's data or URI parameters.
+    var s = value.substringBefore('?').substringBefore('#')
+        .map { if (it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() ||
+                it == '\u2028' || it == '\u2029') '_' else it }.joinToString("")
+    val prefix = appRoot.find(s)?.value.orEmpty()
+    s = prefix.replace(Regex("""/\d+/"""), "/[user]/") +
+        userData.replace(s.drop(prefix.length)) { "/[private]" }
+    for (pattern in listOf(uuid, email, ip, secret, token)) s = pattern.replace(s, "[redacted]")
+    return s.replace('"', '\'')
+}
+
+internal fun descriptorEvent(line: String): String? {
+    val prefix = fdEvent.find(line)?.value ?: return null
+    return buildString {
+        append(prefix)
+        for (part in line.drop(prefix.length).split(' ', limit = 48)) {
+            val key = part.substringBefore('=')
+            val value = part.substringAfter('=', "")
+            when (key) {
+                in fdNumbers -> if (fdNumber.matches(value)) append(" $key=$value")
+                "source", "creator" -> if (value in fdSources) append(" $key=$value")
+                in fdPaths -> decodeField(value)?.let {
+                    append(" ${key.removeSuffix("Hex")}=\"${diagnosticPath(it)}\"")
+                }
+                "infoHex" -> decodeField(value)?.let { raw ->
+                    val entries = raw.lineSequence().mapNotNull { field ->
+                        val m = fdInfo.matchEntire(field.trim()) ?: return@mapNotNull null
+                        "${m.groupValues[1]}=${m.groupValues[2]}"
+                    }.take(48).joinToString(" ")
+                    append(" fdinfo=[$entries]")
+                }
+            }
+        }
+    }
+}
+
 private val systemServerFd = Regex("""\(system_server\) Unable to stat (\d+)\b""")
 
 internal fun redact(line: String): String {
@@ -30,6 +94,7 @@ class BootReport(private val guest: File, private val reports: File, private val
     private val causes = linkedSetOf<String>()
     private val firstCrash = linkedSetOf<String>()
     private val crashReasons = linkedSetOf<String>()
+    private val deniedDescriptors = linkedSetOf<String>()
     private val descriptorErrors = linkedSetOf<String>()
     private var failedDescriptor: String? = null
     var sawAbort = false
@@ -40,7 +105,7 @@ class BootReport(private val guest: File, private val reports: File, private val
         events.addLast("${Instant.now()}   ${redact(s)}")
     }
 
-    private fun sample(name: String, head: Boolean = false): List<String> = runCatching {
+    private fun sample(name: String, head: Boolean = false, lineLimit: Int = 900): List<String> = runCatching {
         val file = File(root, name)
         if (!file.isFile || file.canonicalPath != file.absolutePath || file.lastModified() < started - 1000)
             return emptyList()
@@ -50,7 +115,7 @@ class BootReport(private val guest: File, private val reports: File, private val
             if (!head) stream.seek(length - buffer.size)
             stream.readFully(buffer)
             String(buffer, Charsets.UTF_8).replace('\u0000', '\n').lineSequence()
-                .filter { it.isNotBlank() }.map { it.take(900) }.toList()
+                .filter { it.isNotBlank() }.map { it.take(lineLimit) }.toList()
         }
     }.getOrElse { emptyList() }
 
@@ -81,9 +146,11 @@ class BootReport(private val guest: File, private val reports: File, private val
             }
             if (hits.isNotEmpty()) sections[source] = hits.map(::redact)
         }
-        val fdRows = sample("run/origin-fd.log").filter { fdEvent.matches(it) }
+        val fdRows = sample("run/origin-fd.log", lineLimit = 32768).mapNotNull(::descriptorEvent)
         for (row in fdRows) {
-            if ("action=scan " !in row && descriptorErrors.size < 16) descriptorErrors += row
+            if (" errno=13 " in row && " source=" in row) {
+                if (deniedDescriptors.size < 4) deniedDescriptors += row
+            } else if ("action=scan " !in row && descriptorErrors.size < 16) descriptorErrors += row
         }
         capture("Guest crash buffer", sample("logs/crash.log"), crash = true)
         capture("Guest logcat", sample("run/origin.log.1").takeLast(100) + sample("run/origin.log"))
@@ -110,14 +177,14 @@ class BootReport(private val guest: File, private val reports: File, private val
                 }
         }
         val text = buildString {
-            appendLine("OriginDroid 0.3 · Wayondroid 99f64b1 · ARM64 · rootless")
+            appendLine("OriginDroid 0.4 · Wayondroid 99f64b1 · ARM64 · rootless")
             appendLine("Host $host · Guest Android 13 · 576 × 1280 at 60 Hz")
             appendLine("Session ${Instant.ofEpochMilli(started)}")
             if (sawAbort) appendLine("Zygote received SIGABRT")
             failedDescriptor?.let { appendLine("Zygote could not inspect fd $it before forking system_server.") }
-            if (descriptorErrors.isNotEmpty() || fdRows.isNotEmpty()) {
+            if (deniedDescriptors.isNotEmpty() || descriptorErrors.isNotEmpty() || fdRows.isNotEmpty()) {
                 appendLine("\n--- Guest file descriptor checks")
-                (descriptorErrors + fdRows.takeLast(12)).forEach { appendLine(it) }
+                (deniedDescriptors + descriptorErrors + fdRows.takeLast(12)).forEach { appendLine(it) }
             } else if (failedDescriptor != null) appendLine("No guest descriptor trace was recorded.")
             if (crashReasons.isEmpty() && causes.isEmpty()) appendLine("No explicit abort reason captured so far.")
             else {

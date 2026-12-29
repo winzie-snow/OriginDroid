@@ -14,8 +14,8 @@ android {
         applicationId = "dev.winzie.origindroid.runtime"
         minSdk = 31
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3-native"
+        versionCode = 4
+        versionName = "0.4-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
@@ -39,6 +39,7 @@ val buildEngineTools = tasks.register<Exec>("buildEngineTools") {
     inputs.dir(engine.resolve("tawcroot"))
     inputs.dir(engine.resolve("scripts/lib"))
     inputs.files(engine.resolve("deps/deps.list"), file("src/main/cpp/origin_fd.h"),
+        file("src/main/cpp/origin_trace.c"), file("src/main/cpp/origin_trace.h"),
         rootProject.file("scripts/native_tools.py"), rootProject.file("scripts/guest-fd.patch"))
     outputs.dir(helperDir)
 }

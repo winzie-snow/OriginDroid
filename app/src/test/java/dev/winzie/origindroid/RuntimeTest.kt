@@ -112,6 +112,46 @@ class RuntimeTest {
         assertTrue(boot.snapshot().contains("pid=123 action=fstat fd=17 errno=9"))
     }
 
+    private fun hex(text: String) = text.toByteArray().joinToString("") { "%02x".format(it) }
+
+    @Test fun sharesTheFailedFdAndSanitizedPathsAcrossRotation() {
+        val run = File(tmp.root, "rootless/run").apply { mkdirs() }
+        val boot = BootReport(tmp.root, tmp.newFolder("reports"), "test host")
+        val trace = File(run, "origin-fd.log")
+        val row = "origin-fd pid=123 action=fstat fd=4 errno=13 getfd=1 result=-13"
+        val root = "/data/user/10/dev.winzie.origindroid.runtime/files/guest13/rootless/rootfs"
+        val path = "/system/framework/example file.jar"
+        val fdinfo = "pos:\t0\nflags:\t02000000\nmnt_id:\t85\nino:\t347\nunreviewed: private text\n"
+        trace.writeText("$row source=dup3 creator=openat from=8 extra=0 match=1 missed=0" +
+            " requestHex=${hex(path)} routeHex=${hex(root + path)} openedHex=${hex(root + path)}" +
+            " newField=${hex("private".repeat(150))} linkHex=${hex(root + path)}" +
+            " guestHex=${hex(path)} infoHex=${hex(fdinfo)} secret=anything\n")
+        val report = boot.snapshot()
+        assertTrue(report.contains("$row source=dup3 creator=openat from=8"))
+        assertTrue(report.contains("link=\"/data/user/[user]/dev.winzie.origindroid.runtime/files/guest13/rootless/rootfs$path\""))
+        assertTrue(report.contains("guest=\"$path\""))
+        assertTrue(report.contains("fdinfo=[pos=0 flags=02000000 mnt_id=85 ino=347]"))
+        assertFalse(report.contains("secret=anything") || report.contains("private text") || report.contains("newField"))
+        trace.writeText("origin-fd pid=456 action=scan fd=6 errno=0 getfd=1 result=48\n".repeat(100))
+        assertTrue(boot.snapshot().contains("creator=openat"))
+    }
+
+    @Test fun omitsUntrustedFieldsAndKeepsProcDenials() {
+        val row = "origin-fd pid=12 action=fstatat fd=4 errno=13 getfd=1 result=-13"
+        val result = descriptorEvent("$row source=scm_rights from=7 link_rc=-13 info_rc=-13" +
+            " requestHex=${hex("/storage/emulated/0/Download/personal.txt")}" +
+            " routeHex=${hex("/data/user/12/other.app/private.db")}" +
+            " openedHex=${hex("/system/a@example.com/file?token=hidden")}" +
+            " linkHex=xx guestHex=00ff01 infoHex=${hex("flags: 12\nemail: test@example.com")}" +
+            " creator=privateName extra=bad data=hidden")!!
+        assertTrue(result.contains("$row source=scm_rights from=7 link_rc=-13 info_rc=-13"))
+        assertTrue(result.contains("/system/[redacted]/file") && result.contains("fdinfo=[flags=12]"))
+        for (leak in listOf("personal.txt", "private.db", "other.app", "hidden", "example.com",
+                            "privateName", "extra=bad", "linkHex", "\n")) assertFalse(result.contains(leak))
+        assertNull(descriptorEvent("unrelated $row"))
+        assertNull(descriptorEvent("${row}malformed"))
+    }
+
     @Test fun crashBufferSurvivesUnrelatedServiceNoise() {
         val boot = BootReport(tmp.root, tmp.newFolder("reports"), "test host")
         val logs = File(tmp.root, "rootless/logs").apply { mkdirs() }

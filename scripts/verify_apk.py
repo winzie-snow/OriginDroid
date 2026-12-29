@@ -24,7 +24,8 @@ with ZipFile(sys.argv[1]) as apk:
         assert b"Java_dev_winzie_origindroid_NativeScreen_" + method in display
     engine = apk.read("lib/arm64-v8a/liborigin_engine.so")
     loader = apk.read("lib/arm64-v8a/libtawcroot.so")
-    for marker in (b"origin-fd pid=", b"origin-fd.log"):
+    for marker in (b"origin-fd pid=", b"origin-fd.log", b"/proc/self/fdinfo/",
+                   b" linkHex=", b" infoHex=", b"scm_rights", b"binder_rights"):
         assert marker in loader and b"/origin-fd.log" in engine, marker
     for required in (b"libtawcroot.so", b"libbinderd.so", b"libvine_wl.so", b"/system/bin/logcat",
                      b"/system/bin/init", b"/run/user/1000/origin.log"):

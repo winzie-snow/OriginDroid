@@ -1,29 +1,70 @@
+--- a/tawcroot/build.sh
++++ b/tawcroot/build.sh
+@@ -186,0 +187 @@
++    "$TAWCROOT_DIR/src/origin_trace.c"
+--- a/tawcroot/src/binder.c
++++ b/tawcroot/src/binder.c
+@@ -32,0 +33 @@
++#include "origin_trace.h"
+@@ -231 +232,4 @@
+-			if (*nfds < max) fds[(*nfds)++] = in[i];
++			if (*nfds < max) {
++				fds[(*nfds)++] = in[i];
++				origin_trace_received(in[i], sock);
++			}
+--- a/tawcroot/src/filter.c
++++ b/tawcroot/src/filter.c
+@@ -138,0 +139,6 @@
++	/* OriginDroid 2026-12-29: an explicit lazy close/fcntl trap must
++	 * include low fds too. Keep the base filter and its floor intact. */
++	if (flags & SECCOMP_FILTER_FLAG_TSYNC)
++		for (size_t j = 0; j < n_traps; ++j)
++			if (trap_nrs[j] == TAWC_SYS_close || trap_nrs[j] == TAWC_SYS_fcntl)
++				floor = 0;
+--- a/tawcroot/src/loader_exec.c
++++ b/tawcroot/src/loader_exec.c
+@@ -25,0 +26 @@
++#include "origin_trace.h"
+@@ -471,0 +473 @@
++	origin_trace_start(eff_argc, eff_argv);
+--- a/tawcroot/src/rescue.c
++++ b/tawcroot/src/rescue.c
+@@ -36,0 +37 @@
++#include "origin_trace.h"
+@@ -346 +347 @@
+-long tawcroot_dispatch_call(const tawcroot_syscall_args *args, ucontext_t *uc)
++static long origin_dispatch_inner(const tawcroot_syscall_args *args, ucontext_t *uc)
+@@ -369,0 +371,7 @@
++
++long tawcroot_dispatch_call(const tawcroot_syscall_args *args, ucontext_t *uc)
++{
++	long rv = origin_dispatch_inner(args, uc);
++	origin_trace_result(args, rv);
++	return rv;
++}
 --- a/tawcroot/src/syscalls_fd.c
 +++ b/tawcroot/src/syscalls_fd.c
-@@ -39 +39,2 @@
--#include "usercopy.h"
-+#include "usercopy.h"
+@@ -34,0 +35 @@
++#include "origin_trace.h"
+@@ -39,0 +41 @@
 +#include "origin_fd.h"
-@@ -502 +503,6 @@
+@@ -501,0 +504,5 @@
 +		if (compacted > 0 && origin_own_fd_dir(proc_link, ln)) {
 +			compacted = origin_live_entries(buf, compacted);
 +			if (compacted > 0)
 +				origin_fd_note("scan", fd, 0, tawc_fcntl(fd, F_GETFD, 0), compacted);
 +		}
--		if (compacted > 0) return compacted;
-+		if (compacted > 0) return compacted;
+@@ -761,0 +769 @@
++	origin_trace_register();
 --- a/tawcroot/src/syscalls_fs.c
 +++ b/tawcroot/src/syscalls_fs.c
-@@ -63 +63,2 @@
--#include "usercopy.h"
-+#include "usercopy.h"
+@@ -63,0 +64,2 @@
 +#include "origin_fd.h"
-@@ -656 +657,3 @@
--					   (long)out, flags, 0, 0);
-+					   (long)out, flags, 0, 0);
++#include "origin_trace.h"
+@@ -509,0 +512 @@
++	if (fd >= 0) origin_trace_route(args, (int)fd, t.fd, p);
+@@ -656,0 +660,2 @@
 +			if (rv < 0 && flags == AT_EMPTY_PATH)
 +				rv = origin_stat_error(dirfd, out, rv, 1);
-@@ -2075 +2078,2 @@
--	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)out, 0, 0, 0, 0);
-+	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)out, 0, 0, 0, 0);
+@@ -2075,0 +2081 @@
 +	if (rv < 0) rv = origin_stat_error(fd, out, rv, 0);
