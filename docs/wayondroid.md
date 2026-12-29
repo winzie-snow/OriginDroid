@@ -45,19 +45,28 @@ If init reports signal 6 for Zygote, take a sample while the logo is still movin
 
 ### On the phone with Termux
 
-Use the host phone's **Developer options → Wireless debugging** on trusted Wi-Fi. Use split screen for Settings and Termux if possible. The commands download only the [collector](https://github.com/winzie-snow/OriginDroid/blob/48770aede1f69eafa7d3183f8f33585ba12a87ba/tools/wayondroid_logs.py).
+Use the host phone's **Developer options → Wireless debugging** on trusted Wi-Fi. Use split screen for Settings and Termux if possible. The commands download only the [collector](https://github.com/winzie-snow/OriginDroid/blob/6353c57006e78d4cff3203249095d16312a05faf/tools/wayondroid_logs.py).
 
 ```sh
 pkg install android-tools python curl
 cd "$HOME"
-curl -fL https://raw.githubusercontent.com/winzie-snow/OriginDroid/48770aede1f69eafa7d3183f8f33585ba12a87ba/tools/wayondroid_logs.py -o waylog.py
-echo '638c3fd510a76d552f11b7e563f106eb3e38fb67648022da59b8cf294e6bd377  waylog.py' | sha256sum -c - && python waylog.py --phone --zygote
+curl -fL https://raw.githubusercontent.com/winzie-snow/OriginDroid/6353c57006e78d4cff3203249095d16312a05faf/tools/wayondroid_logs.py -o waylog.py
+echo '77e2764d7fd1a00c176ddc1f8736bbac4210c85cde9f34d0c0b8de99b5e0c7ed  waylog.py' | sha256sum -c - && python waylog.py --phone --zygote
 ```
 
 1. Open **Pair device with pairing code**. At step 1, paste the whole **IP address & Port** line below the code in the popup. The port alone also works. If Termux is already paired, press Enter to skip to step 3.
 2. Enter the six-digit code only when ADB prompts for it locally. Keep the code private. If you pasted it at step 1, enter the address at the repeated prompt. If you shared the code, close and reopen the popup to get a fresh address and code.
 3. Paste **IP address & Port** from the main **Wireless debugging** page. Use this page's current address even if the IP itself looks identical to step 1. The collector takes only the port and always connects to this phone using loopback. Invalid address input repeats the same step. Use USB if local pairing is unavailable.
 4. For another sample while paired, run `python "$HOME/waylog.py" --phone --zygote`. Afterward turn off Wireless debugging if enabled for this test. You can forget the Termux pairing on the same settings page.
+
+### If ADB connects but the collector stops at the shell identity check
+
+The collector requires the [ordinary Android debug shell (UID 2000)](https://github.com/aosp-mirror/platform_system_core/blob/android-15.0.0_r1/libcutils/include/private/android_filesystem_config.h). UID 0 means the ADB shell is running as root. The collector stops before reading Wayondroid data and never changes the daemon. This is separate from the guest's rootless engine and its Zygote crash.
+
+1. Use the **current main-page port** for `PORT` in `adb -s 127.0.0.1:PORT shell -T /system/bin/id -u`. If it prints `2000`, proceed to step 3.
+2. Only for `0`, you can run `adb -s 127.0.0.1:PORT unroot` to [restart ADB in non-root mode](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/root.md). This may disconnect other debugging sessions. It changes the ADB daemon's mode and leaves the installed root manager alone.
+3. Check the main Wireless debugging page again. Run `python "$HOME/waylog.py" --phone --zygote`, press Enter at the first prompt if still paired, then enter the current main-page port. The script reconnects and checks the UID before reading the app's files.
+4. If the device keeps returning UID 0 or another unexpected result, stop and share only the message. Keep the UID check in place. Do not enable root in Wayondroid or reset the guest.
 
 ### With a computer over USB
 
