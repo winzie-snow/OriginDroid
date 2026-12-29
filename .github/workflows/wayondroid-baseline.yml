@@ -1,0 +1,70 @@
+name: Wayondroid native baseline
+on:
+  push:
+    branches: [research/runtime]
+    paths: [.github/workflows/wayondroid-baseline.yml]
+  workflow_dispatch:
+
+# Separate, pinned third-party build. No OriginDroid checkout, phone, image or signing secret.
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: yoro1836/wayondroid
+          ref: 99f64b19a62500f03ee3b82175fe06ebcf54299c
+          persist-credentials: false
+          path: upstream
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify source revision and Gradle wrapper
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '99f64b19a62500f03ee3b82175fe06ebcf54299c'
+          echo '238e777fcddd7e34f9708186085def2abd6e08e658505b38718d79d74c21abd5  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+          test ! -e keystore.properties
+          git grep -nE 'checkRoot\(|HelperLauncher\.(rootlessCommand|command)\(|"su"|isRootless\(' -- app/src/main/java
+          git ls-files 'app/src/main/jniLibs/*'
+      - name: Build unchanged upstream debug variant
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          # Some archives lose executable bits. Never edit any source or build file.
+          chmod +x gradlew tawcroot/build.sh
+          ./gradlew :app:assembleDebug --console=plain --max-workers=2
+          git -c core.filemode=false diff --exit-code --stat HEAD
+      - name: Verify signature, identity and native payload
+        run: |
+          set -euo pipefail
+          mkdir out
+          cp upstream/app/build/outputs/apk/debug/app-debug.apk out/Wayondroid-99f64b1-debug.apk
+          cp upstream/LICENSE out/GPL-3.0.txt
+          cp upstream/tawcroot/LICENSE.MIT out/TAWC-LICENSE.txt
+          cd out
+          apk=Wayondroid-99f64b1-debug.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" > badging.tmp
+          grep -E '^(package:|sdkVersion|targetSdkVersion|native-code:|application-label:)' badging.tmp
+          grep -F "name='com.hexadecinull.vineos.debug'" badging.tmp
+          rm badging.tmp
+          unzip -Z1 "$apk" | grep '^lib/arm64-v8a/' | tee arm64-libraries.txt
+          for component in tawcroot binderd vine_helper vine_wl; do
+            unzip -t "$apk" "lib/arm64-v8a/lib$component.so"
+          done
+          printf '%s\n' 'Unmodified Wayondroid debug build (GPL-3.0). Corresponding upstream source and build scripts:' \
+            'https://github.com/yoro1836/wayondroid/archive/99f64b19a62500f03ee3b82175fe06ebcf54299c.zip' \
+            'Only use a 64-bit ARM Waydroid guest without ramdisk.img. No guest included.' > SOURCE.txt
+          sha256sum "$apk" | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wayondroid-99f64b1-debug
+          path: out/
+          if-no-files-found: error
