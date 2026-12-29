@@ -14,3 +14,7 @@ local.properties
 build/
 firmware/
 reports/
+
+# Local downloads and private phone captures
+*.part
+phone-output/
