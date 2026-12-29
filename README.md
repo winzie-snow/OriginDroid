@@ -1,39 +1,38 @@
 # OriginDroid
 
-Research goal: run OriginOS 5 (Android 15, API 35, ARM64) inside a normal Android app on a Meizu Lucky 08 without root or flashing.
+OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo OriginOS 5 on the Meizu Lucky 08. **This build tests Android 13 only.** The launcher and touch still need confirmation on the phone.
 
-**Current status** — Android diagnostic preview and a Python OTA inspector. No guest runtime, firmware extraction or confirmed OriginOS boot. The Android app targets Android 15 (API 35) and runs on ARM64 Android 12+.
+It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
-## Android preview
+## Try it on the phone
 
-Download the **OriginDroid-debug** artifact from a successful [Debug APK workflow](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml). Extract the ZIP and open the debug APK on a test phone. Each CI run may use a different debug signing key.
+1. Install `OriginDroid-native.apk`. A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
+2. Open **OriginDroid → Containers → Import .vrom → Choose .vrom**. Pick your trusted `Waydroid-13-arm64-only.vrom` from Downloads. Import creates one private container and leaves the original alone. Allow roughly 12 GB free for import, extraction and guest data.
+3. Tap **Start** and stay in the app. Initial extraction and compilation can take several minutes. The guest init timeout is 15 minutes after preparation. The animation and the Android completion signal are separate from a usable home screen.
+4. If Zygote aborts, wait about 10 seconds for the extra sample. Tap **Share logs**, review the text, then tap **Share logs** to choose a destination. The latest report is available from Containers after the guest stops. Share it before the next Start replaces it.
+5. If you see a launcher, open the guest Settings and scroll. Tap **Stop** and check that the container returns to Ready. Report the last screen, touch response and stop result.
 
-- **Device** shows Android version, ABI, chip, kernel, memory, storage and display. Copy the report to review it before sharing. No device serial, account, file path or network identifier is collected.
-- **Firmware** previews a local A/B OTA ZIP, a v2 payload.bin or a partition image. ZIP previews stop at the first recognised payload or image, 200 entries or 2 MiB of compressed or decoded data. Later entries may be absent. The system picker grants temporary access to the selected file.
-- **Containers** stores the selected filename and format in app-private storage. Removing a record keeps the original file. Start stays disabled until a runtime exists.
+The guest shares the app's permissions. Use a trusted, non-sensitive test image. Checksums from the archive detect accidental corruption. They do not authenticate its publisher. The log filter is best effort. Review reports privately before sharing. No automatic uploads or network permission are needed.
+
+The runtime build uses `dev.winzie.origindroid.runtime` so it can be installed without replacing the old preview. Only this APK is required. It has its own private data. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
+
+## Supported input
+
+A no-ramdisk Waydroid ZIP with exactly `manifest.json`, raw ext `system.img` and `vendor.img`. The manifest must declare Android 13, API 33, ARM64 only, and SHA-256 for each image. See the [tested package and previous device results](docs/wayondroid-baseline.md). The **Firmware** tab from the original preview still inspects headers only. Saving an OTA record cannot start that firmware.
 
 ## Build and test
 
-Use JDK 17, Android SDK 37, NDK 28.2.13676358 and CMake 3.22.1. The Gradle wrapper pins Gradle 9.8.0. From the repository root run
+Use a Linux development machine with JDK 17, Android SDK 37, NDK 28.2.13676358, CMake 3.22.1, Git, a C++17 compiler and Python 3.10+. The APK targets Android 15, API 35, with minSdk 31. Gradle is pinned by the wrapper.
+
+For a Git checkout, run `bash scripts/prepare-engine.sh` to fetch and verify the exact engine revision. The supplied `OriginDroid-source.zip` already contains the pinned sources and `REVISIONS.txt`. Skip the fetch when using that ZIP. Run the following in the project root on the development machine.
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:assembleDebug
-```
-
-The ARM64 output is `app/build/outputs/apk/debug/app-debug.apk`. On Windows use `gradlew.bat`. Pull requests and manual CI runs also build an x86_64 test APK for a clean Android 15 emulator. The emulator checks the app interface only.
-
-## Python diagnostics
-
-Use Python 3.10+ with the standard library. In Termux install Python with `pkg install python`. From the repository root run
-
-```sh
-python OriginDroid.py
-python OriginDroid.py /path/to/update.zip
 python -m unittest discover -s tests -v
+python3 scripts/smoke.py
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+python3 scripts/verify_apk.py app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The optional input is a local A/B OTA ZIP containing one payload.bin or a raw v2 payload. The tool reads the manifest and selected Android metadata. An API match does not establish the OriginOS edition, image integrity, hardware compatibility or bootability. Keep device reports local.
+The ordinary suite uses generated data. The [separate full-size check](.github/workflows/check-import.yml) temporarily reconstructs the PR #2 Android 13 package on a clean runner, runs the Kotlin import on the JVM and discards the images. No CI job claims a phone boot. `OriginDroid.py` remains an optional developer tool for offline OTA header inspection.
 
-## Development
-
-Start with [the project handoff](HANDOFF.md). Use a separate branch for each task and include the tests run in the pull request. GitHub Actions runs synthetic tests without firmware. No external runtime code is bundled.
+See [HANDOFF.md](HANDOFF.md) for project status and [NOTICE.md](NOTICE.md) for attribution. OriginDroid is distributed under the [GNU GPL version 3](LICENSE). Do not commit guest images, firmware, private logs or keys.

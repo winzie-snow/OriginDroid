@@ -21,15 +21,29 @@ jobs:
         run: python3 scripts/smoke.py
       - name: Prepare matching GPL sources
         run: bash scripts/bundle-source.sh
-      - name: Test and build native ARM64 app
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain --max-workers=2
+      - name: Test and build the ARM64 app from the supplied source archive
+        run: |
+          set -eu
+          unzip -q OriginDroid-source.zip -d "$RUNNER_TEMP/check-source"
+          cd "$RUNNER_TEMP/check-source/OriginDroid"
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain --max-workers=2
       - name: Verify APK and selected engine components
         run: |
           set -eu
+          cd "$RUNNER_TEMP/check-source/OriginDroid"
           apk=app/build/outputs/apk/debug/app-debug.apk
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion|targetSdkVersion|native-code:|application-label:)'
+          "$tools/aapt" dump permissions "$apk" | tee permissions.txt
+          if grep -Eq 'android.permission.(INTERNET|READ_LOGS|MANAGE_EXTERNAL_STORAGE|WRITE_SECURE_SETTINGS)' permissions.txt; then
+            exit 1
+          fi
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
+          if grep -E 'extractNativeLibs.*0x0$' manifest.txt; then
+            echo "The engine needs extracted native helpers"
+            exit 1
+          fi
           python3 scripts/verify_apk.py "$apk"
           python3 - <<'PYTEST'
           from pathlib import Path
@@ -38,13 +52,14 @@ jobs:
               root = ET.parse(xml).getroot()
               print(root.get("name"), root.get("tests"), "tests,", root.get("skipped"), "skipped")
           PYTEST
-          cp "$apk" OriginDroid-native.apk
+          cp "$apk" "$GITHUB_WORKSPACE/OriginDroid-native.apk"
+          cd "$GITHUB_WORKSPACE"
           sha256sum OriginDroid-native.apk | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: test-results
-          path: app/build/reports/tests/
+          path: ${{ runner.temp }}/check-source/OriginDroid/app/build/reports/tests/
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: success()
