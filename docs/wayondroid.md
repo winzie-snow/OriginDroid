@@ -30,6 +30,15 @@ Alternatively, run `python tools/prepare_waydroid13.py --dir guest` with Python 
 6. Use the overlay **×** to leave the screen while keeping the instance running. If controls are hidden, tap with three fingers. Go to **Instances → baseline13 → Show diagnostics**. Toggle **Hide diagnostics** and **Show diagnostics** to refresh. Copy the selectable text or capture screenshots. Look for both `Engine: rootless (tawcroot)` and `State: running, booted`.
 7. After saving evidence, use **Stop** in the instance details and confirm if prompted. Record whether it returns to stopped cleanly. Leave the instance and its logs in place. Do not cycle through repeated starts.
 
+## If the LineageOS logo stays on screen
+
+1. While the instance is active, touch the display with three fingers together. Tap **×** in the bottom row. This [leaves the guest running](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/java/com/hexadecinull/vineos/ui/screens/VMDisplayScreen.kt#L303-L311). The adjacent power icon stops it.
+2. Open the instance details, scroll down and tap **Show diagnostics**. Save the engine, state, any last error and the ends of `init.log` and `kmsg`. Note elapsed time and whether the logo moves, freezes or repeatedly starts over. While it is booting, refresh once after about a minute with **Hide diagnostics → Show diagnostics**. Compare timestamps and messages. Repeated service deaths matter more than a single warning.
+3. With `State: booting`, give the first run time to compile apps. The [900-second timer](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_instance.h#L21) [starts as guest init launches](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_instance.cpp#L406-L445) after extraction. A timeout means the helper missed the boot marker. It does not identify which service failed. If the instance has already stopped, save **Last error** first.
+4. With `State: running, booted`, the helper saw the marker. If the logo persists, save the guest `logcat` section too and check whether reopening the running display shows a launcher. The [diagnostics code](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_instance.cpp#L609-L624) only adds logcat after boot, so its absence during startup is expected.
+
+After saving evidence of a timeout or persistent stall, try one launch of the same instance with unchanged settings, stopping it first if still active. [Upstream reports intermittent stalls](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/README.md#known-limitations). Keep both attempts separate. Preserve the instance and its data.
+
 ## What to send back privately
 
 Include the APK revision, launch time and elapsed time, last screen reached, **Last error** verbatim, and redacted diagnostics from this attempt. Mention launcher, touch and shutdown separately. If stopped, diagnostics may only show a host summary. A generic line about an idle root helper is inconclusive. Never enable that helper. Keep identifying data, complete device dumps, firmware and keys out of Git.
@@ -44,9 +53,11 @@ With multiple instances, select the local ID for this run using `--instance UUID
 
 ## Meizu evidence log
 
-The owner's OriginDroid host report lists a MEIZU Lucky 08, QTI SM7435, Android 15 API 35, `arm64-v8a`, kernel `5.10.209-android12-9-g083d7dda3195-ab1749095836` (aarch64), 4096-byte pages, 11.1 GiB RAM, 130.7 GiB free app storage, OpenGL ES 3.2 and a peak display rate of 144 Hz. These facts establish a matching CPU architecture. Whether the phone's kernel and Android app policy permit the runtime is still untested.
+The owner's OriginDroid host report lists a MEIZU Lucky 08, QTI SM7435, Android 15 API 35, `arm64-v8a`, kernel `5.10.209-android12-9-g083d7dda3195-ab1749095836` (aarch64), 4096-byte pages, 11.1 GiB RAM, 130.7 GiB free app storage, OpenGL ES 3.2 and a peak display rate of 144 Hz.
 
-**Last confirmed result** — the host report was produced. **First failing stage** — unknown. All guest checkpoints below are pending. The existing OriginDroid metadata screen contains no guest log.
+**Phone observation.** The owner reported a stall and supplied a frame of the LineageOS boot animation. At least one guest frame reached the display. A still image cannot establish continued rendering, the exact runtime configuration or the state of individual services. There is no confirmed boot marker, launcher or touch result yet.
+
+**First failing stage remains unknown.** The screenshot contains no elapsed time, guest log or error. Collect a live snapshot before attributing the stall to a service. Use the table below to interpret evidence as it arrives.
 
 | Checkpoint | Evidence to look for in this run |
 | --- | --- |
