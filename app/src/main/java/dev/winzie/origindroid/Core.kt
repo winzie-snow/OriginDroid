@@ -2,6 +2,7 @@ package dev.winzie.origindroid
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import org.json.JSONObject
 import java.io.File
@@ -26,8 +27,16 @@ fun inspect(context: Context, uri: Uri): Firmware {
             if (column >= 0 && !cursor.isNull(column)) size = cursor.getLong(column)
         }
     }
-    val stream = requireNotNull(resolver.openInputStream(uri)) { "File unavailable" }
-    return Firmware(name, size, inspectStream(stream))
+    // Only use positional reads when the provider supplies the whole document.
+    val descriptor = try { resolver.openFileDescriptor(uri, "r") } catch (_: java.io.IOException) { null }
+    if (descriptor != null) {
+        ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
+            val indexed = try { inspectSeekable(stream.channel) } catch (_: Exception) { null }
+            val preview = indexed ?: inspectStream(stream)
+            return Firmware(name, size, preview)
+        }
+    }
+    return Firmware(name, size, inspectStream(requireNotNull(resolver.openInputStream(uri))))
 }
 
 data class Container(val id: String, val name: String, val format: String)

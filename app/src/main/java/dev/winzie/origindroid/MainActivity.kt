@@ -87,7 +87,8 @@ private fun App(model: GuestModel) {
     val store = remember { Containers(context) }
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
-    var tab by rememberSaveable { mutableIntStateOf(2) }
+    val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test06")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var pendingDelete by remember { mutableStateOf<Container?>(null) }
@@ -176,7 +177,7 @@ private fun App(model: GuestModel) {
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
-                    Text("OriginDroid", style = MaterialTheme.typography.labelLarge,
+                    Text(label, style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary)
                     Text(tabs[tab], style = MaterialTheme.typography.displaySmall)
                 }
@@ -208,9 +209,18 @@ private fun App(model: GuestModel) {
                             item {
                                 Panel(f.name) {
                                     Text(f.preview.format + if (f.size >= 0) " • ${f.size / 1_048_576} MiB" else "")
-                                    f.preview.details.forEach { Text(it) }
+                                    if (f.preview.details.isNotEmpty()) {
+                                        Text(f.preview.details.joinToString("\n"))
+                                        TextButton(onClick = {
+                                            val text = f.preview.details.joinToString("\n")
+                                            context.getSystemService(ClipboardManager::class.java)
+                                                ?.setPrimaryClip(ClipData.newPlainText("Firmware preview", text))
+                                            if (Build.VERSION.SDK_INT < 33)
+                                                Toast.makeText(context, "Preview copied", Toast.LENGTH_SHORT).show()
+                                        }) { Text("Copy preview") }
+                                    }
                                     if (f.preview.recognised) {
-                                        Text("Headers alone can’t confirm authenticity or boot support. Only the name and format will be saved.")
+                                        Text("Saving keeps only the name and format. It won’t install or start this firmware.")
                                         Button(onClick = { changeRecords { store.create(f) } }, enabled = !busy) {
                                             Text("Save firmware record")
                                         }

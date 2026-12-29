@@ -58,10 +58,7 @@ private fun isPayload(head: ByteArray): Boolean =
     head.size >= 24 && head.has(0, 0x43, 0x72, 0x41, 0x55, 0, 0, 0, 0, 0, 0, 0, 2)
 
 private fun metadata(bytes: ByteArray): List<String> {
-    val allowed = setOf("post-build", "post-sdk-level", "pre-device", "ota-type", "pre-build-incremental")
-    val values = bytes.toString(Charsets.UTF_8).lineSequence()
-        .filter { '=' in it && it.substringBefore('=') in allowed }
-        .associate { it.substringBefore('=') to it.substringAfter('=').take(200) }
+    val values = textMetadata(bytes)
     return buildList {
         values["post-sdk-level"]?.let {
             add(if (it == "35") "Android 15 (API 35)" else "Target API $it differs from Android 15 (API 35)")
@@ -69,7 +66,7 @@ private fun metadata(bytes: ByteArray): List<String> {
         values["pre-device"]?.let { add("Device: $it") }
         values["post-build"]?.let { add("Build: $it") }
         values["ota-type"]?.let { add("OTA type: $it") }
-        if ("pre-build-incremental" in values) add("May require a previous build. Prefer a full OTA.")
+        if ("pre-build" in values || "pre-build-incremental" in values) add("May require a previous build. Prefer a full OTA.")
     }
 }
 
@@ -91,7 +88,9 @@ private fun inspectZip(source: InputStream): Inspection {
                     if (kind != null) {
                         recognised = true
                         details += "${name.take(120)} • $kind"
-                        details += "Preview ends at the first recognised image or payload."
+                        details += if (isPayload(head))
+                            "Header only. Couldn’t read the ZIP index. Try a local copy in Downloads."
+                        else "Preview ends at the first recognised image."
                         break
                     }
                 } else if (entry.name == "META-INF/com/android/metadata" ||

@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:icon="@drawable/ic_origin" android:label="OriginDroid" android:allowBackup="false"
+    <application android:icon="@drawable/ic_origin" android:label="${appLabel}" android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.logs"

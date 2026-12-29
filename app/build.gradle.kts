@@ -12,12 +12,18 @@ android {
     defaultConfig {
         // Keep installations signed with the old preview key intact.
         applicationId = "dev.winzie.origindroid.runtime"
+        manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5-native"
+        versionCode = 6
+        versionName = "0.6-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
+    }
+    // Temporary independent test install. CI uses disposable debug keys.
+    buildTypes.getByName("debug") {
+        applicationIdSuffix = ".test06"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test"
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } }
