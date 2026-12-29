@@ -1,6 +1,6 @@
 # Native Wayondroid test on the Meizu Lucky 08
 
-**Waiting for the first guest log.** The build and image checks passed on GitHub Actions. No emulator or phone boot was attempted in those jobs. This test runs the separate, unchanged [Wayondroid app at 99f64b1](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/README.md) with a 64-bit Android 13 guest. Leave OriginDroid and its saved Vivo ZIP alone.
+**The first phone log shows a Zygote abort.** Start with [crash capture](#capture-the-zygote-abort) if the guest is already installed. The build and image checks passed on GitHub Actions. No emulator or phone boot was attempted in those jobs. This test runs the separate, unchanged [Wayondroid app at 99f64b1](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/README.md) with a 64-bit Android 13 guest. Leave OriginDroid and its saved Vivo ZIP alone.
 
 ## Prepare the phone
 
@@ -39,6 +39,34 @@ Alternatively, run `python tools/prepare_waydroid13.py --dir guest` with Python 
 
 After saving evidence of a timeout or persistent stall, try one launch of the same instance with unchanged settings, stopping it first if still active. [Upstream reports intermittent stalls](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/README.md#known-limitations). Keep both attempts separate. Preserve the instance and its data.
 
+## Capture the Zygote abort
+
+If init reports signal 6 for Zygote, take a sample while the logo is still moving. If the instance already stopped, run the collector once first to check saved crashes. If that yields no reason, start the same instance once and capture during the animation. Preserve the data and settings. Do not use root.
+
+### On the phone with Termux
+
+Use the host phone's **Developer options → Wireless debugging** on trusted Wi-Fi. Use split screen for Settings and Termux if possible. The commands download only the [collector](https://github.com/winzie-snow/OriginDroid/blob/31301a5dccdee8db07112c56f06271630cd3b382/tools/wayondroid_logs.py).
+
+```sh
+pkg install android-tools python curl
+cd "$HOME"
+curl -fL https://raw.githubusercontent.com/winzie-snow/OriginDroid/31301a5dccdee8db07112c56f06271630cd3b382/tools/wayondroid_logs.py -o waylog.py
+echo '6b396c02c0c8f15131e5b7b5453c16eb7004e7ca78bf71946ef7820c4741e86f  waylog.py' | sha256sum -c - && python waylog.py --phone --zygote
+```
+
+1. Tap **Pair device with pairing code**. Enter only the port after the colon from this popup at the script's first prompt. Already paired this Termux installation? Press Enter instead.
+2. Type the pairing code only at the local ADB prompt. Never send the code or a screenshot of it.
+3. Return to the main Wireless debugging page. Enter the port from **IP address & port** at the connection prompt. These two ports usually differ. The script connects only to this phone's loopback interface. Use USB if local pairing is unavailable.
+4. For another sample while paired, run `python "$HOME/waylog.py" --phone --zygote`. Afterward turn off Wireless debugging if enabled for this test. You can forget the Termux pairing on the same settings page.
+
+### With a computer over USB
+
+Use Android platform-tools and Python 3.10+. Connect only the test phone and authorize the computer for USB debugging. From this branch run `python tools/wayondroid_logs.py --zygote`. No wireless pairing is required.
+
+Both methods check the shell and app identities and refuse ramdisk instances. The optional `--zygote` mode uses the debug app's own [helper client](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/helper/helper_server.cpp#L452-L453) under `run-as`. The [guest command interface](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_instance.cpp#L501-L506) accepts requests while booting. The collector issues two fixed, bounded guest logcat reads and checks recent guest text tombstones. It prints a filtered report and saves a copy locally. A missing log or a stale tombstone is inconclusive. This mode has been tested with simulated ADB only.
+
+Share only the relevant redacted lines around **Abort message**, **Check failed**, **JNI DETECTED ERROR**, or the fatal signal and preceding output for that process. If capture fails, share the error without pairing information. See [Android's native crash guide](https://source.android.com/docs/core/tests/debug/native-crash) for interpreting aborts.
+
 ## What to send back privately
 
 Include the APK revision, launch time and elapsed time, last screen reached, **Last error** verbatim, and redacted diagnostics from this attempt. Mention launcher, touch and shutdown separately. If stopped, diagnostics may only show a host summary. A generic line about an idle root helper is inconclusive. Never enable that helper. Keep identifying data, complete device dumps, firmware and keys out of Git.
@@ -55,9 +83,11 @@ With multiple instances, select the local ID for this run using `--instance UUID
 
 The owner's OriginDroid host report lists a MEIZU Lucky 08, QTI SM7435, Android 15 API 35, `arm64-v8a`, kernel `5.10.209-android12-9-g083d7dda3195-ab1749095836` (aarch64), 4096-byte pages, 11.1 GiB RAM, 130.7 GiB free app storage, OpenGL ES 3.2 and a peak display rate of 144 Hz.
 
-**Phone observation.** The owner reported a stall and supplied a frame of the LineageOS boot animation. At least one guest frame reached the display. A still image cannot establish continued rendering, the exact runtime configuration or the state of individual services. There is no confirmed boot marker, launcher or touch result yet.
+**Phone observation.** The owner reported the LineageOS animation still moving under 15 minutes into startup. The same attempt's diagnostics identify the rootless tawcroot engine in the booting state. A Wayland client connected at 576 × 1280 and 60 Hz. Guest init was active. This shows progress through preparation, Binder daemon readiness and frame delivery. Individual Binder operations and Android services have not been independently verified.
 
-**First failing stage remains unknown.** The screenshot contains no elapsed time, guest log or error. Collect a live snapshot before attributing the stall to a service. Use the table below to interpret evidence as it arrives.
+**First observed failure is the primary Zygote service.** The log begins during a Zygote restart, then shows init starting the service, creating its sockets, receiving signal 6 (SIGABRT) for the service and running restart actions again. This supports a restart loop. The pinned configuration [selects zygote64](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L362-L366). The excerpt alone cannot distinguish an abort before exec from an ART failure or another cause. No confirmed system_server, boot marker, launcher, touch or shutdown result is available.
+
+In [LineageOS 20 init](https://github.com/LineageOS/android_system_core/blob/lineage-20.0/init/service.cpp#L514-L525) the task-profile failure is logged and startup proceeds. The denied power writes appear during restart handling after the signal. Neither justifies changing host permissions. Get the guest abort reason and match its time and process before attempting one targeted fix.
 
 | Checkpoint | Evidence to look for in this run |
 | --- | --- |
