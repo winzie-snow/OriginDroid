@@ -45,18 +45,18 @@ If init reports signal 6 for Zygote, take a sample while the logo is still movin
 
 ### On the phone with Termux
 
-Use the host phone's **Developer options → Wireless debugging** on trusted Wi-Fi. Use split screen for Settings and Termux if possible. The commands download only the [collector](https://github.com/winzie-snow/OriginDroid/blob/31301a5dccdee8db07112c56f06271630cd3b382/tools/wayondroid_logs.py).
+Use the host phone's **Developer options → Wireless debugging** on trusted Wi-Fi. Use split screen for Settings and Termux if possible. The commands download only the [collector](https://github.com/winzie-snow/OriginDroid/blob/48770aede1f69eafa7d3183f8f33585ba12a87ba/tools/wayondroid_logs.py).
 
 ```sh
 pkg install android-tools python curl
 cd "$HOME"
-curl -fL https://raw.githubusercontent.com/winzie-snow/OriginDroid/31301a5dccdee8db07112c56f06271630cd3b382/tools/wayondroid_logs.py -o waylog.py
-echo '6b396c02c0c8f15131e5b7b5453c16eb7004e7ca78bf71946ef7820c4741e86f  waylog.py' | sha256sum -c - && python waylog.py --phone --zygote
+curl -fL https://raw.githubusercontent.com/winzie-snow/OriginDroid/48770aede1f69eafa7d3183f8f33585ba12a87ba/tools/wayondroid_logs.py -o waylog.py
+echo '638c3fd510a76d552f11b7e563f106eb3e38fb67648022da59b8cf294e6bd377  waylog.py' | sha256sum -c - && python waylog.py --phone --zygote
 ```
 
-1. Tap **Pair device with pairing code**. Enter only the port after the colon from this popup at the script's first prompt. Already paired this Termux installation? Press Enter instead.
-2. Type the pairing code only at the local ADB prompt. Never send the code or a screenshot of it.
-3. Return to the main Wireless debugging page. Enter the port from **IP address & port** at the connection prompt. These two ports usually differ. The script connects only to this phone's loopback interface. Use USB if local pairing is unavailable.
+1. Open **Pair device with pairing code**. At step 1, paste the whole **IP address & Port** line below the code in the popup. The port alone also works. If Termux is already paired, press Enter to skip to step 3.
+2. Enter the six-digit code only when ADB prompts for it locally. Keep the code private. If you pasted it at step 1, enter the address at the repeated prompt. If you shared the code, close and reopen the popup to get a fresh address and code.
+3. Paste **IP address & Port** from the main **Wireless debugging** page. Use this page's current address even if the IP itself looks identical to step 1. The collector takes only the port and always connects to this phone using loopback. Invalid address input repeats the same step. Use USB if local pairing is unavailable.
 4. For another sample while paired, run `python "$HOME/waylog.py" --phone --zygote`. Afterward turn off Wireless debugging if enabled for this test. You can forget the Termux pairing on the same settings page.
 
 ### With a computer over USB
