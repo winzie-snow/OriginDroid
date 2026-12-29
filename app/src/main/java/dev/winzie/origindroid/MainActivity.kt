@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
+import androidx.compose.ui.platform.LocalView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -34,12 +36,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val model by viewModels<GuestModel>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-            MaterialTheme(colorScheme = colors) { App() }
+            MaterialTheme(colorScheme = colors) { App(model) }
         }
     }
 }
@@ -79,18 +82,27 @@ private fun DeviceCard(report: List<Pair<String, String>>) {
 }
 
 @Composable
-private fun App() {
+private fun App(model: GuestModel) {
     val context = LocalContext.current
     val store = remember { Containers(context) }
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var pendingDelete by remember { mutableStateOf<Container?>(null) }
     var busy by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    val runtime: ContainerRuntime = NoRuntime
+    val guest by model.state.collectAsState()
+    var screen by rememberSaveable { mutableStateOf(false) }
+    var reviewing by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    DisposableEffect(guest.active, guest.stage == Stage.IMPORTING) {
+        view.keepScreenOn = guest.active || guest.stage == Stage.IMPORTING
+        onDispose { view.keepScreenOn = false }
+    }
+    LaunchedEffect(guest.active) { if (!guest.active) screen = false }
+    if (reviewing) LogDialog(model, guest.report) { reviewing = false }
     val tabs = listOf("Device", "Firmware", "Containers")
     val icons = listOf(R.drawable.ic_device, R.drawable.ic_firmware, R.drawable.ic_containers)
 
@@ -144,6 +156,11 @@ private fun App() {
         )
     }
 
+    if (screen && guest.active) {
+        RunningGuest(model, guest, close = { screen = false }, review = { reviewing = true })
+        return
+    }
+
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
         NavigationBar {
             tabs.forEachIndexed { i, label ->
@@ -159,7 +176,7 @@ private fun App() {
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
-                    Text("OriginDroid  /  Preview", style = MaterialTheme.typography.labelLarge,
+                    Text("OriginDroid", style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary)
                     Text(tabs[tab], style = MaterialTheme.typography.displaySmall)
                 }
@@ -177,7 +194,7 @@ private fun App() {
                                 }
                             }
                         }
-                        item { Text("The target is OriginOS 5 on ARM64. This report describes your phone. Guest boot support is untested.") }
+                        item { Text("This report describes the host phone. This test targets a native Android 13 guest. OriginOS 5 is a later milestone.") }
                     }
                     1 -> {
                         item {
@@ -195,7 +212,7 @@ private fun App() {
                                     if (f.preview.recognised) {
                                         Text("Headers alone can’t confirm authenticity or boot support. Only the name and format will be saved.")
                                         Button(onClick = { changeRecords { store.create(f) } }, enabled = !busy) {
-                                            Text("Save container record")
+                                            Text("Save firmware record")
                                         }
                                     }
                                 }
@@ -203,18 +220,14 @@ private fun App() {
                         }
                     }
                     else -> {
-                        item { Text(runtime.blocker.orEmpty()) }
-                        if (containers.isEmpty()) item {
-                            Panel("No saved containers") {
-                                Text("Choose a file to preview its format and save a record.")
-                                OutlinedButton(onClick = { tab = 1 }) { Text("Inspect firmware") }
-                            }
-                        }
+                        item { ContainerCard(model, guest, open = { screen = true }, review = { reviewing = true }) }
+                        item { Text("This test supports Android 13 only. Vivo firmware can be inspected on the Firmware tab.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        if (containers.isNotEmpty()) item { Text("Firmware records", style = MaterialTheme.typography.titleLarge) }
                         items(containers, key = { it.id }) { record ->
                             Panel(record.name) {
                                 Text(record.format)
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Button(onClick = { runtime.start(store.dir(record.id)) }, enabled = runtime.blocker == null) { Text("Start") }
+                                    Text("Preview only", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     TextButton(onClick = { pendingDelete = record }, enabled = !busy) { Text("Remove") }
                                 }
                             }

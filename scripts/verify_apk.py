@@ -4,7 +4,7 @@ from zipfile import ZipFile
 from pathlib import Path
 
 tools = {"origin_engine", "vine_wl", "vine_lmkd", "vine_pulse", "tawcroot", "binderd"}
-libraries = {"origin_display", "probe", "vine_vold_shim", "vine_gralloc"}
+libraries = {"androidx.graphics.path", "origin_display", "probe", "vine_vold_shim", "vine_gralloc"}
 with ZipFile(sys.argv[1]) as apk:
     entries = apk.namelist()
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}

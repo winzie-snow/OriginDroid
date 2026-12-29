@@ -12,19 +12,6 @@ object Probe {
     external fun run(): String
 }
 
-/** Integration point for a future native runtime. */
-interface ContainerRuntime {
-    val blocker: String?
-    fun start(containerDir: File): Result<Unit>
-    fun stop(containerDir: File)
-}
-
-object NoRuntime : ContainerRuntime {
-    override val blocker = "Only metadata is saved. Starting OriginOS needs a guest runtime."
-    override fun start(containerDir: File) = Result.failure<Unit>(UnsupportedOperationException(blocker))
-    override fun stop(containerDir: File) = Unit
-}
-
 data class Firmware(val name: String, val size: Long, val preview: Inspection)
 
 fun inspect(context: Context, uri: Uri): Firmware {
