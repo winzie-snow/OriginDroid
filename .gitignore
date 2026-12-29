@@ -19,3 +19,7 @@ reports/
 .externalNativeBuild/
 *.iml
 screenshots/
+
+/third_party/wayondroid/
+*.vrom
+/phone-output/
