@@ -188,7 +188,8 @@ internal class Payload {
         val extras = parts.values.flatMap { it.counts.keys }.filter { it >= 14 }.distinct().sorted()
         for (code in extras.take(8)) {
             val affected = parts.values.filter { code in it.counts }
-            lines += "New operation ${describe(code)} • ${affected.take(38).joinToString { it.name }}" +
+            if (code == 14) lines += "Operation #14 • ${affected.size} partitions • codec checked from data below"
+            else lines += "New operation ${describe(code)} • ${affected.take(38).joinToString { it.name }}" +
                 if (affected.size > 38) " and ${affected.size - 38} more" else ""
         }
         if (issues.isNotEmpty()) lines += "Review • ${issues.take(38).joinToString()}" +
@@ -214,17 +215,17 @@ internal class Payload {
             image.fsHint?.let { lines += "  Declared filesystem • $it" }
             if (checker == null) continue
             val plan = checker.plan(image)
-            lines += "  ${checker.preview(image)}"
+            val first = image.writes.singleOrNull { it.first == 0L }
+            if (first != null && first.blocks in 1..Long.MAX_VALUE / blockSize) {
+                lines += "  Block 0 • #${first.code} • ${first.length} encoded bytes • ${first.blocks * blockSize} target bytes"
+            }
+            if (progress == null || plan.reason != null) lines += "  ${checker.preview(image)}"
             if (plan.reason != null) {
                 lines += "  Cannot check whole image • ${plan.reason}"
                 continue
             }
             eligible++
-            if (progress != null) {
-                val result = checker.verify(image, plan, progress)
-                if (result == null) matches++
-                lines += "  SHA-256 • " + (result ?: "matches target image")
-            }
+            if (progress != null && checker.verify(image, plan, progress, lines)) matches++
         }
         val other = (parts.keys - targets.toSet()).sorted()
         if (other.isNotEmpty()) lines += "Other partitions • ${other.joinToString()}"

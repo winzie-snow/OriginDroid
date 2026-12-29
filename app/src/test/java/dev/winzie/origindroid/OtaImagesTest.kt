@@ -137,4 +137,126 @@ class OtaImagesTest {
             assertTrue(lines.joinToString(), lines.any { "Verified 1 of 1" in it })
         } finally { file.delete() }
     }
+
+    // Build real Zstandard frames deterministically. One single-segment frame,
+    // with either RLE blocks or uncompressed literal blocks and a 32-bit size.
+    private fun frameOf(bytes: Int, value: Byte, literal: Boolean = false): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        fun le(n: Int, count: Int) { repeat(count) { out.write(n ushr (it * 8)) } }
+        le(0xfd2fb528.toInt(), 4)
+        out.write(0xa0)
+        le(bytes, 4)
+        val chunk = ByteArray(128 * 1024) { value }
+        var left = bytes
+        while (left > 0) {
+            val n = minOf(chunk.size, left)
+            left -= n
+            le((n shl 3) + (if (literal) 0 else 2) + (if (left == 0) 1 else 0), 3)
+            if (literal) out.write(chunk, 0, n) else out.write(value.toInt())
+        }
+        return out.toByteArray()
+    }
+
+    private fun image(name: String, size: Long, expected: ByteArray, operations: ByteArray) =
+        field(13, field(1, name.toByteArray()) + field(7, scalar(1, size) + field(2, expected)) + operations)
+
+    // Reproduce the five reported image sizes and counts, without a single byte
+    // from a phone. The 32 MiB split and placement of the raw tail are synthetic.
+    @Test fun streamsAllFiveReportedSizesAndOperationCounts() {
+        val shape = listOf(
+            Triple("system", 7864057856L, 235), Triple("system_ext", 323686400L, 10),
+            Triple("product", 332283904L, 10), Triple("vendor", 3242119168L, 97),
+            Triple("odm", 24150016L, 1))
+        val manifest = java.io.ByteArrayOutputStream()
+        val data = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(1024 * 1024)
+        for ((name, bytes, count) in shape) {
+            val target = MessageDigest.getInstance("SHA-256")
+            val ops = java.io.ByteArrayOutputStream()
+            var offset = 0L
+            repeat(count) { index ->
+                val n = minOf(32L shl 20, bytes - offset).toInt()
+                require(n > 0 && n % 4096 == 0)
+                val value = (index + name.length).toByte()
+                chunk.fill(value)
+                var left = n
+                while (left > 0) {
+                    val take = minOf(left, chunk.size)
+                    target.update(chunk, 0, take)
+                    left -= take
+                }
+                val raw = name == "system" && index + 1 == count
+                val input = if (raw) ByteArray(n) { value } else frameOf(n, value)
+                ops.write(op(if (raw) 0 else 14, offset / 4096, input, data.size().toLong(), n / 4096L))
+                data.write(input)
+                offset += n
+            }
+            assertEquals(bytes, offset)
+            manifest.write(image(name, bytes, target.digest(), ops.toByteArray()))
+        }
+        val dataFile = payload(manifest.toByteArray(), data.toByteArray())
+        val sample = preview(dataFile, true, null)
+        assertTrue(sample.details.joinToString(), sample.canVerify)
+        assertEquals(5, sample.details.count { "Zstandard decoded" in it })
+        assertTrue(sample.details.any { "24150016 target bytes" in it })
+        val checked = preview(dataFile, true)
+        assertTrue(checked.details.joinToString(), checked.details.any { "Verified 5 of 5" in it })
+        assertEquals(5, checked.details.count { "SHA-256 • matches target image" in it })
+    }
+
+    @Test fun encodedAndRawInputsCanBothExceedSixteenMiB() {
+        val n = 17 * 1024 * 1024
+        val value: Byte = 29
+        val encoded = frameOf(n, value, literal = true)
+        val raw = ByteArray(n) { value }
+        val manifest = image("product", n.toLong(), hash(raw), op(14, 0, encoded, count = n / 4096L)) +
+            image("vendor", n.toLong(), hash(raw), op(0, 0, raw, encoded.size.toLong(), n / 4096L))
+        val file = File.createTempFile("od-wide", ".test")
+        try {
+            file.outputStream().use {
+                it.write(payload(manifest, byteArrayOf()))
+                it.write(encoded)
+                it.write(raw)
+            }
+            val report = file.inputStream().use { requireNotNull(inspectSeekable(it.channel) {}) }
+            assertTrue(report.details.joinToString(), report.details.any { "Verified 2 of 2" in it })
+            // A late input corruption must invalidate even an apparently plausible header.
+            RandomAccessFile(file, "rw").use {
+                it.seek(it.length() - raw.size - 1)
+                it.write(0)
+            }
+            val bad = file.inputStream().use { requireNotNull(inspectSeekable(it.channel) {}) }
+            assertTrue(bad.details.any { "operation SHA-256 mismatch" in it })
+            assertTrue(bad.details.any { "Verified 1 of 2" in it })
+        } finally { file.delete() }
+    }
+
+    @Test fun nativeCallbacksRespectMidFrameCancellationAndSubsequentRetry() {
+        val n = 4 * 1024 * 1024
+        val encoded = frameOf(n, 42)
+        val data = payload(image("odm", n.toLong(), hash(ByteArray(n) { 42 }),
+            op(14, 0, encoded, count = n / 4096L)), encoded)
+        var calls = 0
+        assertThrows(CancellationException::class.java) {
+            preview(data) { if (++calls == 4) throw CancellationException() }
+        }
+        assertEquals(4, calls)
+        assertTrue(preview(data).details.any { "Verified 1 of 1" in it })
+    }
+
+    @Test fun capsWindowAndOutputAndRejectsExtraBytesInLaterChunks() {
+        val n = 1024 * 1024
+        val block = ByteArray(n) { 3 }
+        val frameWithExtra = frameOf(n, 3, literal = true) + 0.toByte()
+        val extra = preview(payload(part("system", block, op(14, 0, frameWithExtra, count = n / 4096L)), frameWithExtra))
+        assertTrue(extra.details.any { "trailing bytes" in it })
+        val large = frameOf(65 * n, 3)
+        val window = preview(payload(image("vendor", 65L * n, hash(block),
+            op(14, 0, large, count = 65L * n / 4096)), large))
+        assertTrue(window.details.any { "window exceeds 64 MiB" in it })
+        val limit = preview(payload(image("system", 129L * n, hash(block),
+            op(14, 0, large, count = 129L * n / 4096)), large))
+        assertFalse(limit.canVerify)
+        assertTrue(limit.details.any { "exceeds 128 MiB" in it })
+    }
 }

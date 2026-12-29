@@ -15,15 +15,15 @@ android {
         manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7-native"
+        versionCode = 8
+        versionName = "0.8-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // Temporary independent test install. CI uses disposable debug keys.
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".test07"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.7"
+        applicationIdSuffix = ".test08"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.8"
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } }
@@ -67,7 +67,8 @@ val decoderDir = layout.buildDirectory.dir("host-decoder")
 val buildTestDecoder = tasks.register<Exec>("buildTestDecoder") {
     workingDir(rootProject.projectDir)
     commandLine("bash", "scripts/test-decoder.sh", decoderDir.get().asFile.absolutePath)
-    inputs.files(file("src/main/cpp/ota_zstd.c"), rootProject.file("scripts/test-decoder.sh"),
+    inputs.files(file("src/main/cpp/ota_zstd.c"), file("src/main/cpp/ota_stream.h"),
+        rootProject.file("scripts/test-decoder.sh"),
         rootProject.file("third_party/zstd/lib"))
     outputs.file(decoderDir.map { it.file("libota_zstd.so") })
 }
