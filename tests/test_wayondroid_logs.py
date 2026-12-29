@@ -8,10 +8,26 @@ INSTANCE = "ec4f09e1-1c34-4705-8ac4-659730f05adc"
 
 class LogTests(unittest.TestCase):
     @patch.object(logs, "shell", return_value="0")
-    def test_stops_on_unexpected_uid(self, shell):
-        with self.assertRaises(RuntimeError):
-            logs.collect()
-        shell.assert_called_once_with("id", "-u")
+    def test_root_stops_before_app_access_or_daemon_changes(self, shell):
+        for target in (("-d",), ("-s", "127.0.0.1:43210")):
+            for capture in (logs.collect, logs.zygote_report):
+                shell.reset_mock()
+                with patch.object(logs, "ADB_TARGET", target), self.assertRaises(RuntimeError) as error:
+                    capture()
+                self.assertIn("UID 0", str(error.exception))
+                self.assertIn("adb " + " ".join(target) + " unroot", str(error.exception))
+                shell.assert_called_once_with("/system/bin/id", "-u")
+
+    @patch.object(logs, "shell")
+    def test_other_unexpected_uids_still_stop_without_revealing_output(self, shell):
+        for value in ("1000", "10004", "", "2000\nprivate", "0\n2000"):
+            shell.reset_mock()
+            shell.return_value = value
+            with self.assertRaisesRegex(RuntimeError, "Expected ADB shell UID 2000") as caught:
+                logs.zygote_report()
+            self.assertNotIn("private", str(caught.exception))
+            self.assertNotIn(" unroot", str(caught.exception))
+            shell.assert_called_once_with("/system/bin/id", "-u")
 
     @patch.object(logs, "shell", side_effect=["2000", "10432", INSTANCE])
     def test_rejects_unknown_path(self, shell):
@@ -66,7 +82,7 @@ class LogTests(unittest.TestCase):
             self.assertIn("-t", command)
         self.assertIn("crash", calls[0])
         self.assertIn("system", calls[1])
-        self.assertTrue(all(c.args[0] in ("id", "pm", "run-as") for c in shell.call_args_list))
+        self.assertTrue(all(c.args[0] in ("/system/bin/id", "pm", "run-as") for c in shell.call_args_list))
 
     @patch.object(logs, "shell")
     def test_stopped_instance_falls_back_to_saved_zygote_only(self, shell):

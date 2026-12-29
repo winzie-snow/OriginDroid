@@ -98,8 +98,20 @@ def clean(text):
 
 
 def instance_id(selected):
-    if shell("id", "-u") != "2000":
-        raise RuntimeError("Expected the standard Android shell identity. Stopping.")
+    shell_uid = shell("/system/bin/id", "-u")
+    if shell_uid == "0":
+        # ADB's identity is independent of the rootless guest. Never change
+        # the daemon or request app access from a privileged session.
+        target = "adb " + " ".join(ADB_TARGET)
+        retry = ("Press Enter at the pairing prompt and use the current main-page port."
+                 if ADB_TARGET[0] == "-s" else "Reconnect USB if necessary.")
+        raise RuntimeError(
+            "ADB shell is root (UID 0). No app data was read.\n"
+            f"To restart ADB without root, run {target} unroot\n"
+            f"{retry} Retry only with a standard ADB shell (UID 2000).")
+    if shell_uid != "2000":
+        observed = "UID " + shell_uid if re.fullmatch(r"[0-9]{1,10}", shell_uid) else "unexpected output"
+        raise RuntimeError(f"Expected ADB shell UID 2000, got {observed}. No app data was read.")
     uid = app("id", "-u")
     if not uid.isdigit() or int(uid) % 100000 < 10000:
         raise RuntimeError("Expected an ordinary app identity. Stopping.")
