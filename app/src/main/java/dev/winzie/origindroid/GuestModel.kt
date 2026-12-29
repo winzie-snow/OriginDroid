@@ -32,12 +32,15 @@ class GuestModel(private val app: Application) : AndroidViewModel(app) {
     private val store = Vrom(app.filesDir.canonicalFile)
     private val reports = File(app.filesDir, "reports")
     val reportFile = File(reports, "OriginDroid-boot.txt")
+    val exports = File(app.cacheDir, "shared-logs")
     val framebuffer = File(store.guest, "shared/vinefb")
     val state = MutableStateFlow(GuestState(if (store.ready()) Stage.READY else Stage.EMPTY))
     private var session: Channel<String>? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
+            exports.listFiles().orEmpty().filter { it.lastModified() < cutoff }.forEach { it.delete() }
             val log = runCatching { if (reportFile.length() in 1..700000L) reportFile.readText() else "" }
                 .getOrDefault("")
             state.update { if (it.active || it.report.isNotEmpty()) it else it.copy(report = log) }
@@ -136,11 +139,15 @@ class GuestModel(private val app: Application) : AndroidViewModel(app) {
                         proc.inputStream.bufferedReader().use { lines ->
                             while (isActive) incoming.send(lines.readLine() ?: break)
                         }
+                    } catch (_: java.io.IOException) {
+                        // A dead engine can close the read side before sending a final status.
                     } finally { incoming.close() }
                 }
                 try {
                     var nextSave = 0L
                     var deadline = 0L
+                    var requestedCrash = false
+                    var reportedFrames = false
                     while (true) {
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (state.value.stage == Stage.STOPPING && deadline == 0L) deadline = now + 30000
@@ -150,7 +157,15 @@ class GuestModel(private val app: Application) : AndroidViewModel(app) {
                             break
                         }
                         if (now >= nextSave) {
+                            if (!reportedFrames && state.value.frames) {
+                                reportedFrames = true
+                                log.event("Display bridge drew a guest frame")
+                            }
                             save(log)
+                            if (!requestedCrash && log.sawAbort && state.value.stage in
+                                listOf(Stage.STARTING, Stage.MARKER)) {
+                                requestedCrash = commands.trySend("crash").isSuccess
+                            }
                             nextSave = now + 2500
                         }
                         val result = withTimeoutOrNull(350) { incoming.receiveCatching() } ?: continue

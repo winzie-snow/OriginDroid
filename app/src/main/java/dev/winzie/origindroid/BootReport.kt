@@ -7,7 +7,7 @@ import java.time.Instant
 
 private val privatePath = Regex("""/data/(?:user/\d+|data|app)/[^\s]+|/storage/[^\s]+""")
 private val uuid = Regex("""(?i)\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b""")
-private val email = Regex("""[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}""")
+private val email = Regex("""(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}""")
 private val ip = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}\b""")
 private val secret = Regex("""(?i)\b(password|access_token|authorization|cookie|bearer)\b.*""")
 private val reason = Regex("""(?i)abort message|check failed|JNI DETECTED|assertion .*failed|cannot link executable|fatal exception|failed to create .*vm|could not create .*vm|runtime aborting""")
@@ -27,6 +27,7 @@ class BootReport(private val guest: File, private val reports: File, private val
     private val events = ArrayDeque<String>()
     private val causes = linkedSetOf<String>()
     private val firstCrash = linkedSetOf<String>()
+    private val crashReasons = linkedSetOf<String>()
     var sawAbort = false
         private set
 
@@ -51,13 +52,15 @@ class BootReport(private val guest: File, private val reports: File, private val
 
     fun snapshot(): String {
         val sections = linkedMapOf<String, List<String>>()
-        fun capture(source: String, lines: List<String>, full: Boolean = false) {
+        fun capture(source: String, lines: List<String>, full: Boolean = false, crash: Boolean = false) {
             if (lines.isEmpty()) return
             val hits = ArrayDeque<String>()
             for ((index, line) in lines.withIndex()) {
                 val abort = zygoteAbort.containsMatchIn(line)
                 if (abort) sawAbort = true
                 val failure = reason.containsMatchIn(line)
+                if (failure && (crash || line.contains("zygote", true) || line.contains("Abort message:", true))
+                    && crashReasons.size < 16) crashReasons += redact(line)
                 if (failure && causes.size < 12) causes += redact(line)
                 if ((abort || failure) && firstCrash.isEmpty()) {
                     firstCrash += "--- $source"
@@ -71,6 +74,7 @@ class BootReport(private val guest: File, private val reports: File, private val
             }
             if (hits.isNotEmpty()) sections[source] = hits.map(::redact)
         }
+        capture("Guest crash buffer", sample("logs/crash.log"), crash = true)
         capture("Guest logcat", sample("run/origin.log.1").takeLast(100) + sample("run/origin.log"))
         capture("Guest logcat snapshot", sample("logs/snapshot.log"))
         capture("Guest init messages", sample("rootfs/dev/kmsg"))
@@ -84,11 +88,13 @@ class BootReport(private val guest: File, private val reports: File, private val
                     val lines = sample("data/tombstones/${file.name}", true)
                     if (lines.any { (it.startsWith("Cmdline:") || it.startsWith("pid:")) &&
                             ("zygote" in it || "app_process" in it) }) {
+                        if (lines.any { it.startsWith("signal 6 ") } &&
+                            lines.any { it.startsWith("Cmdline: zygote") }) sawAbort = true
                         capture("Guest crash ${file.name}", lines.filter { line ->
                             line.startsWith("signal ") || line.startsWith("Cmdline:") ||
                                 line.startsWith("Abort message:") || line.startsWith("pid:") ||
                                 line.trimStart().startsWith("#0")
-                        }, true)
+                        }, full = true, crash = true)
                     }
                 }
         }
@@ -97,8 +103,11 @@ class BootReport(private val guest: File, private val reports: File, private val
             appendLine("Host $host · Guest Android 13 · 576 × 1280 at 60 Hz")
             appendLine("Session ${Instant.ofEpochMilli(started)}")
             if (sawAbort) appendLine("Zygote received SIGABRT")
-            if (causes.isEmpty()) appendLine("No explicit abort reason captured so far.")
-            else { appendLine("\n--- Possible crash reasons"); causes.forEach { appendLine(it) } }
+            if (crashReasons.isEmpty() && causes.isEmpty()) appendLine("No explicit abort reason captured so far.")
+            else {
+                appendLine("\n--- Possible crash reasons")
+                (crashReasons + causes).forEach { appendLine(it) }
+            }
             appendLine("\n--- Session events")
             events.forEach { appendLine(it) }
             if (firstCrash.isNotEmpty()) {

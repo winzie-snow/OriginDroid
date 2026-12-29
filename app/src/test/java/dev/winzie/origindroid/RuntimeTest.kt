@@ -96,6 +96,19 @@ class RuntimeTest {
         assertEquals(after, File(reports, "OriginDroid-boot.txt").readText())
     }
 
+    @Test fun crashBufferSurvivesUnrelatedServiceNoise() {
+        val boot = BootReport(tmp.root, tmp.newFolder("reports"), "test host")
+        val logs = File(tmp.root, "rootless/logs").apply { mkdirs() }
+        File(logs, "init.log").writeText((1..20).joinToString("\n") { "Check failed: unrelated service $it" })
+        boot.snapshot()
+        val crash = File(logs, "crash.log").apply {
+            writeText("F libc: Fatal signal 6 (SIGABRT) in tid 9 (zygote64)\nF DEBUG: Abort message: distinct failure")
+        }
+        assertTrue(boot.snapshot().contains("Zygote received SIGABRT"))
+        crash.delete()
+        assertTrue(boot.snapshot().contains("distinct failure"))
+    }
+
     @Test fun excludesOldSymlinkedAndIdentifyingData() {
         val reports = File(tmp.root, "reports")
         val boot = BootReport(tmp.root, reports, "test host")

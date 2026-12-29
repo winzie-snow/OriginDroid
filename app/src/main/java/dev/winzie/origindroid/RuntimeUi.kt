@@ -10,10 +10,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +26,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ContainerCard(model: GuestModel, state: GuestState, open: () -> Unit, review: () -> Unit) {
@@ -42,7 +46,7 @@ internal fun ContainerCard(model: GuestModel, state: GuestState, open: () -> Uni
         Stage.READY -> "READY"
         Stage.PREPARING -> "PREPARING"
         Stage.STARTING -> if (state.aborted) "ZYGOTE CRASH" else "STARTING"
-        Stage.MARKER -> "ANDROID RUNNING"
+        Stage.MARKER -> "CHECK LAUNCHER"
         Stage.STOPPING -> "STOPPING"
         Stage.FAILED -> "SESSION ENDED"
     }
@@ -137,29 +141,47 @@ internal fun LogDialog(model: GuestModel, report: String, dismiss: () -> Unit) {
     val context = LocalContext.current
     // Freeze the review while new diagnostics arrive, including the actual attachment.
     val snapshot = remember { report }
+    val chunks = remember { snapshot.lines().chunked(20).map { it.joinToString("\n") } }
+    val scope = rememberCoroutineScope()
+    var sending by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = dismiss, title = { Text("Review startup logs") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Only share with someone you trust. Logs may contain private data.")
-                SelectionContainer {
-                    Text(snapshot, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState()))
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                    items(chunks) { chunk ->
+                        SelectionContainer {
+                            Text(chunk, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
             }
         }, confirmButton = {
-            Button(onClick = {
-                runCatching {
-                    val file = java.io.File(model.reportFile.parentFile, "OriginDroid-share-${System.currentTimeMillis()}.txt")
-                    file.writeText(snapshot)
-                    val uri = FileProvider.getUriForFile(context, context.packageName + ".logs", file)
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        clipData = ClipData.newRawUri("Startup logs", uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            Button(enabled = !sending, onClick = {
+                sending = true
+                scope.launch {
+                    try {
+                        val uri = withContext(Dispatchers.IO) {
+                            check(model.exports.mkdirs() || model.exports.isDirectory)
+                            val file = java.io.File.createTempFile("OriginDroid-", ".txt", model.exports)
+                            file.writeText(snapshot)
+                            FileProvider.getUriForFile(context, context.packageName + ".logs", file)
+                        }
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri("Startup logs", uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Share logs"))
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Unable to share this report", Toast.LENGTH_LONG).show()
+                    } finally {
+                        sending = false
                     }
-                    context.startActivity(Intent.createChooser(intent, "Share logs"))
-                }.onFailure { Toast.makeText(context, "Unable to share this report", Toast.LENGTH_LONG).show() }
+                }
             }) { Text("Share logs") }
         }, dismissButton = { TextButton(onClick = dismiss) { Text("Close") } })
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// A single same-UID child. stdin accepts only touch records and stop.
+// A single same-UID child. stdin accepts only touch, two fixed crash probes and stop.
 // No shell protocol or external control socket.
 #include "rootless/rootless_instance.h"
 #include <chrono>
@@ -33,14 +33,19 @@ static void log_stream(Instance& vm) {
                       "*:W", "zygote64:V", "zygote:V", "AndroidRuntime:V", "DEBUG:V", "art:V"});
 }
 
-static void snapshot(Instance& vm) {
-    const auto result = vm.exec({"/system/bin/logcat", "-d", "-b", "crash", "-b", "main",
-                                 "-b", "system", "-t", "800", "-v", "threadtime"}, 2500);
+static void snapshot(Instance& vm, bool crash_only = false) {
+    // The crash ring is independent of normal service restarts. A busy main
+    // buffer can otherwise evict it from a combined last-N dump in seconds.
+    const auto result = crash_only
+        ? vm.exec({"/system/bin/logcat", "-d", "-b", "crash", "-t", "300", "-v", "threadtime"}, 2500)
+        : vm.exec({"/system/bin/logcat", "-d", "-b", "crash", "-b", "main",
+                   "-b", "system", "-t", "800", "-v", "threadtime"}, 2500);
     if (result.exit_code != 0 || result.output.empty()) {
-        printf("trace Guest logcat unavailable (exit %d)\n", result.exit_code);
+        printf("trace Guest %s unavailable or empty (exit %d)\n",
+               crash_only ? "crash buffer" : "logcat", result.exit_code);
         return;
     }
-    const std::string path = vm.layout().logs + "/snapshot.log";
+    const std::string path = vm.layout().logs + (crash_only ? "/crash.log" : "/snapshot.log");
     const int fd = open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return;
     size_t offset = 0;
@@ -51,6 +56,7 @@ static void snapshot(Instance& vm) {
         offset += n;
     }
     close(fd);
+    if (crash_only) puts("trace Sampled guest crash buffer");
 }
 
 int main(int argc, char** argv) {
@@ -78,6 +84,7 @@ int main(int argc, char** argv) {
     for (const char* name : {"/origin.log", "/origin.log.1", "/origin.log.2"})
         unlink((layout.run + name).c_str());
     unlink((layout.logs + "/snapshot.log").c_str());
+    unlink((layout.logs + "/crash.log").c_str());
     unlink(layout.vinefb.c_str());
     std::string why;
     if (!vm.start(&why)) return failure(why);
@@ -85,6 +92,7 @@ int main(int argc, char** argv) {
     bool init = false, marked = false, stream = false;
     auto retry = Clock::now();
     int probes = 0;
+    bool sampled = false, input_error = false;
     std::string inbox;
     while (vm.active()) {
         vm.poll();
@@ -124,7 +132,16 @@ int main(int argc, char** argv) {
             const auto line = inbox.substr(0, end);
             inbox.erase(0, end + 1);
             if (line == "stop") { vm.stop(); puts("stopped"); return 0; }
-            if (line.size() < 1024 && line.rfind("touch ", 0) == 0) vm.send_input(line);
+            if (line == "crash" && init && !sampled) {
+                sampled = true;
+                snapshot(vm, true);
+                snapshot(vm);
+            }
+            if (line.size() < 1024 && line.rfind("touch ", 0) == 0 &&
+                !vm.send_input(line) && !input_error) {
+                input_error = true;
+                puts("trace Could not deliver touch to the guest display server");
+            }
         }
         if (inbox.size() > 1024) break;
     }
