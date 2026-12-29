@@ -1,58 +1,22 @@
-"""Check the preview UI on an already running, disposable Android 15 emulator."""
-import os
+"""Exercise upstream software frames and input on a Linux host. No Android guest runs."""
 from pathlib import Path
-import re
 import subprocess
-import time
-from xml.etree import ElementTree
+import sys
+import tempfile
 
-PACKAGE = 'dev.winzie.origindroid'
-SCREENSHOTS = Path('screenshots')
-
-
-def adb(*args):
-    return subprocess.check_output(['adb', '-e', *args], timeout=45)
-
-
-def snapshot(page, required):
-    labels = set()
-    for _ in range(6):
-        time.sleep(1)
-        try:
-            adb('shell', 'uiautomator', 'dump', '/data/local/tmp/origin.xml')
-            tree = ElementTree.fromstring(adb('exec-out', 'cat', '/data/local/tmp/origin.xml'))
-        except (subprocess.CalledProcessError, ElementTree.ParseError):
-            continue
-        labels = {n.get('text') for n in tree.iter('node')}
-        if set(required) <= labels:
-            (SCREENSHOTS / (page + '.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
-            print('Verified', page, required, flush=True)
-            return tree
-    (SCREENSHOTS / (page + '-failed.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
-    raise AssertionError(f'Missing labels on {page}: {set(required) - labels}. Visible: {labels}')
-
-
-def tap(tree, label):
-    node = next(n for n in tree.iter('node') if n.get('text') == label)
-    left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
-    adb('shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
-
-
-def main():
-    assert os.environ.get('CI') == 'true', 'Use only on a fresh CI emulator'
-    assert adb('shell', 'getprop', 'ro.build.version.sdk').strip() == b'35'
-    SCREENSHOTS.mkdir(exist_ok=True)
-    adb('install', 'app/build/outputs/apk/debug/app-debug.apk')
-    adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
-    tree = snapshot('device', ['Copy device report', 'Kernel', 'Page size', 'Firmware', 'Containers'])
-    tap(tree, 'Firmware')
-    tree = snapshot('firmware', ['Choose firmware file', 'Containers'])
-    tap(tree, 'Containers')
-    tree = snapshot('containers', ['No saved containers', 'Inspect firmware'])
-    tap(tree, 'Inspect firmware')
-    snapshot('return', ['Choose firmware file'])
-    adb('shell', 'am', 'force-stop', PACKAGE)
-
-
-if __name__ == '__main__':
-    main()
+source = Path(sys.argv[1] if len(sys.argv) > 1 else "third_party/wayondroid")
+display = source / "app/src/main/cpp/display"
+wayland = display / "wayland"
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    # The unused native logging header includes android/log.h on every platform.
+    (root / "android").mkdir()
+    (root / "android/log.h").touch()
+    binary = root / "check"
+    subprocess.run([
+        "c++", "-std=c++17", "-O2", "-I", root, "-I", display, "-I", source / "rom/hwc",
+        "tests/frame_and_touch.cpp", display / "vinefb_reader.cpp", display / "pixel_convert.cpp",
+        wayland / "vinefb_sink.cpp", wayland / "input_lines.cpp", "-o", binary,
+    ], check=True)
+    subprocess.run([binary, root / "vinefb"], check=True, timeout=20)
+print("Actual pinned software display and input parser passed with synthetic pixels and taps.")

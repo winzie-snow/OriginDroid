@@ -17,6 +17,10 @@ jobs:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Fetch locked engine sources and check license files
         run: bash scripts/prepare-engine.sh
+      - name: Check the software display and touch protocol with synthetic data
+        run: python3 scripts/smoke.py
+      - name: Prepare matching GPL sources
+        run: bash scripts/bundle-source.sh
       - name: Test and build native ARM64 app
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain --max-workers=2
       - name: Verify APK and selected engine components
@@ -27,6 +31,13 @@ jobs:
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion|targetSdkVersion|native-code:|application-label:)'
           python3 scripts/verify_apk.py "$apk"
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          for xml in sorted(Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")):
+              root = ET.parse(xml).getroot()
+              print(root.get("name"), root.get("tests"), "tests,", root.get("skipped"), "skipped")
+          PYTEST
           cp "$apk" OriginDroid-native.apk
           sha256sum OriginDroid-native.apk | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -35,3 +46,12 @@ jobs:
           name: test-results
           path: app/build/reports/tests/
           if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: OriginDroid-native
+          path: |
+            OriginDroid-native.apk
+            OriginDroid-source.zip
+          if-no-files-found: error
+          compression-level: 0
