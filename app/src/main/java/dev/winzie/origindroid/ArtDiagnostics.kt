@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.winzie.origindroid
+
+/**
+ * One ART command only. Diagnostics never supply a success marker. Copy a
+ * bounded number of logdw payloads in the receive loop, and do the slower
+ * filtering after the child exits. Keep separate slots for actual fatals.
+ */
+internal class ArtDiagnostics {
+    private val records = mutableListOf<Pair<Int, ByteArray>>()
+    private val received = IntArray(8)
+    private var clipped = false
+    private var errorOutput = ""
+    private var packets = 0
+
+    // Android text datagrams are an 11-byte packed header, one priority byte,
+    // a NUL-terminated tag and the message. Never export the tag, TID or time.
+    fun packet(data: ByteArray, count: Int) {
+        if (count !in 14..minOf(data.size, 5120)) return
+        val id = data[0].toInt()
+        val priority = data[11].toInt()
+        if ((id != 0 && id != 3 && id != 4) || priority !in 5..7) return
+        var end = 12
+        while (end < count && data[end] != 0.toByte()) end++
+        if (end + 1 >= count) return
+        packets++
+        val limit = when (priority) { 5 -> 16; 6 -> 32; else -> 64 }
+        if (++received[priority] > limit) {
+            clipped = true
+            return
+        }
+        records += priority to data.copyOfRange(end + 1, count)
+    }
+
+    fun stderr(text: String) { errorOutput = text.take(65536) }
+
+    fun failure(socketAvailable: Boolean): List<String> {
+        val details = linkedMapOf<String, String>()
+        val frames = linkedSetOf<String>()
+        var firstFatal: String? = null
+        var firstError: String? = null
+        var firstAbort: String? = null
+        var firstStderr: String? = null
+        fun collect(source: String, value: String) {
+            for (raw in value.lineSequence().take(128)) {
+                val line = raw.trim().take(4096)
+                if (line.isBlank() || "OD16_" in line) continue
+                if (frameLine.containsMatchIn(line)) {
+                    // An incidental JNI_CreateJavaVM in a backtrace is not
+                    // evidence of a JNI violation. Keep only ART call names.
+                    if (frames.size < 5) frame.find(line)?.groupValues?.get(1)?.let { frames += it }
+                    continue
+                }
+                val abort = critical.containsMatchIn(line)
+                if (!abort && dumpLine.containsMatchIn(line)) continue
+                val body = line.substringAfter("] ").trimStart()
+                // Free-form thread dumps and unrelated log text stay private.
+                if (!abort && !failureText.containsMatchIn(line) &&
+                    !(source == "F" && sourceLocation.containsMatchIn(line) && body.length >= 3)) continue
+                val safe = sanitize(line)
+                if (safe.isBlank() || safe in details) continue
+                val item = "$source · $safe"
+                if (abort && firstAbort == null) firstAbort = item
+                when (source) {
+                    "F" -> if (firstFatal == null) firstFatal = item
+                    "E" -> if (firstError == null) firstError = item
+                    "stderr" -> if (firstStderr == null) firstStderr = item
+                }
+                if (details.size < 48) details[safe] = item
+            }
+        }
+        for ((priority, data) in records) {
+            val source = when (priority) { 7 -> "F"; 6 -> "E"; else -> "W" }
+            collect(source, String(data, Charsets.UTF_8).substringBefore('\u0000'))
+        }
+        collect("stderr", errorOutput)
+        val socket = when {
+            !socketAvailable -> "socket unavailable"
+            clipped -> "$packets warning/error packets · sample capped"
+            else -> "$packets warning/error packets"
+        }
+        val selected = listOfNotNull(firstAbort, firstFatal, firstError, firstStderr).toMutableSet()
+        selected += details.values.filterNot { it.startsWith("W · ") }.take(6)
+        selected += details.values.filter { it.startsWith("W · ") }.takeLast(2)
+        return buildList {
+            add("Guest diagnostics · $socket")
+            if (selected.isEmpty()) add("No specific guest error captured")
+            addAll(selected.take(10))
+            if (frames.isNotEmpty()) add("ART stack sample · " + frames.joinToString(" → "))
+        }
+    }
+
+    private companion object {
+        val critical = Regex("""(?i)abort message|check failed|assertion .{0,128}failed|JNI DETECTED ERROR|LoadNativeLibrary failed|UnsatisfiedLinkError|NoClassDefFoundError|ExceptionInInitializerError|cannot locate symbol|dlopen failed|fatal error|FATAL EXCEPTION""")
+        val failureText = Regex("""(?i)failed|failure|exception|cannot |can't |could not |unable to |denied|not found|missing |invalid |unexpected |unknown option|unrecognized |not permitted|no such file|out of memory|no space|not accessible|not supported|not initialized|not available|error:|sigabrt|fatal signal|pending throwable|caused by:|aborting due to|JNI_ERR|in call to |no such method|no such field|no implementation found""")
+        val sourceLocation = Regex("""\b[\w.-]{1,96}\.(?:cc|cpp|c|h|java):\d{1,7}\]""")
+        val frameLine = Regex("""(?i)(?:native:\s*)?#\d{1,3}\s+(?:pc\b|0x)|\bnative:\s+(?:/|0x)""")
+        val frame = Regex("""\b(art::(?:[A-Za-z0-9_]{1,48}::){1,3}[A-Za-z0-9_]{1,64})\(""")
+        val dumpLine = Regex("""(?i)Runtime aborting|Dumping all threads|DALVIK THREADS|Aborting thread|^\s*(?:[^ ]+:\d+\]\s*)?(?:\||at |held mutexes|kernel:|sysTid=|stack=|native:|backtrace:)|\b(?:sysTid|tid|sCount)=\d+""")
+        val privateData = Regex("""(?i)(?:\b[a-z][a-z0-9+.-]{0,18}://|/(?:data/(?!local/tmp/origin-probe\.dex\b|dalvik-cache/|misc/apexdata/com\.android\.art/)|sdcard/|mnt/|storage/|home/|private/|proc/(?:\d+/)?(?:cmdline|environ))|\b(?:password|passwd|cookie|token|access_token|authorization|bearer|api[_-]?key|secret|serial)\b|[\w.-]+\.(?:zip|vrom)\b).*""")
+        val ids = Regex("""(?i)\b(?:0x[0-9a-f]+|[0-9a-f]{8,}|[a-z0-9_-]{40,})\b|(?:[0-9a-f]{0,4}:){3,}[0-9a-f:]*""")
+        val spaces = Regex("""\s+""")
+
+        fun sanitize(value: String): String {
+            val printable = value.map { if (it in ' '..'~') it else ' ' }.joinToString("")
+            val masked = privateData.replace(printable, "[private]")
+            val line = ids.replace(redact(masked), "[id]").replace(spaces, " ").trim()
+            return if (line.length <= 340) line else line.take(252) + " … " + line.takeLast(80)
+        }
+    }
+}

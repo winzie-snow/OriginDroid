@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.winzie.origindroid
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Entirely generated packets. No phone logs or device identifiers. */
+class ArtDiagnosticsTest {
+    private fun makePacket(message: String, priority: Int = 7, buffer: Int = 0): ByteArray =
+        ByteArray(11).apply { this[0] = buffer.toByte() } + priority.toByte() +
+            "PRIVATE_TAG\u0000$message\u0000".toByteArray()
+
+    private fun ArtDiagnostics.send(message: String, priority: Int = 7, buffer: Int = 0) {
+        val bytes = makePacket(message, priority, buffer)
+        packet(bytes, bytes.size)
+    }
+
+    @Test fun sourceAssertionSurvivesJavaVmFramesAndAbortDump() {
+        val logs = ArtDiagnostics()
+        logs.send("runtime.cc:531] Runtime aborting...\nruntime.cc:531] native: #02 pc 000af000 " +
+            "/apex/com.android.art/lib64/libart.so (art::Runtime::Start()+11)\n" +
+            "runtime.cc:531] native: #03 pc 0000a330 libart.so (JNI_CreateJavaVM+21)")
+        logs.send("thread.cc:987] Check failed: stack_size > 0 (0 vs. 0)", buffer = 4)
+        logs.send("thread.cc:987] Check failed: stack_size > 0 (0 vs. 0)")
+        logs.send("JNI_CreateJavaVM")
+        val lines = logs.failure(true)
+        assertEquals("F · thread.cc:987] Check failed: stack_size > 0 (0 vs. 0)", lines[1])
+        assertEquals(1, lines.count { "Check failed" in it })
+        assertTrue("ART stack sample · art::Runtime::Start" in lines)
+        assertFalse(lines.any { "JNI" in it || "000af000" in it || "PRIVATE_TAG" in it })
+    }
+
+    @Test fun handlesMultilineJniWithCauseAndStderrWithoutRawPaths() {
+        val logs = ArtDiagnostics()
+        logs.send("java_vm_ext.cc:612] JNI DETECTED ERROR IN APPLICATION: pending exception\n" +
+            "Caused by: java.lang.UnsatisfiedLinkError: dlopen failed for /apex/com.android.art/lib64/libjavacore.so\n" +
+            "java_vm_ext.cc:612] in call to GetMethodID", buffer = 3)
+        logs.send("Permission denied opening /proc/self/maps", 6)
+        logs.stderr("Abort message: cannot locate symbol trial_symbol in libjavacore.so\n" +
+            "OD16_ENTER\nOD16_OK unexpected\nunrelated line")
+        val report = logs.failure(true).joinToString("\n")
+        for (part in listOf("JNI DETECTED ERROR", "Caused by:", "/apex/com.android.art/lib64/libjavacore.so",
+            "in call to GetMethodID", "E · Permission denied opening /proc/self/maps", "stderr · Abort message:",
+            "trial_symbol")) assertTrue(report, part in report)
+        assertFalse("OD16_" in report || "unrelated" in report)
+    }
+
+    @Test fun filtersPrivateDataControlCharactersAndChallenge() {
+        val logs = ArtDiagnostics()
+        logs.send("Check failed: /data/user/10/PRIVATE/file.zip")
+        logs.send("Unable to read content://PRIVATE/files/scan", 6)
+        logs.send("error: /storage/emulated/0/My PRIVATE folder/image.zip")
+        logs.send("failed with 0xabcd1234 0123456789abcdef0123456789abcdef")
+        logs.send("Cannot resolve person@example.org 192.0.2.1 \u202eAuthorization: PRIVATE")
+        logs.send("Invalid /sdcard/PRIVATE")
+        logs.stderr("failed at /home/PRIVATE/secret")
+        val result = logs.failure(true).joinToString("\n")
+        assertTrue("Check failed" in result && "[private]" in result && "[id]" in result)
+        for (part in listOf("PRIVATE", "image.zip", "content://", "0xabcd", "0123456789", "person@",
+            "192.0.2.", "\u202e", "/storage/", "/sdcard/", "/data/user/")) assertFalse(result, part in result)
+    }
+
+    @Test fun skipsInvalidPacketsAndIgnoresUnrelatedLogsAndBareJni() {
+        val logs = ArtDiagnostics()
+        val malformed = ByteArray(32) { 1 }.apply { this[0] = 0; this[11] = 7 }
+        for (count in listOf(-1, 0, 11, 13, 32, 60)) logs.packet(malformed, count)
+        logs.send("Check failed: binary", 7, 2)
+        logs.send("Check failed: info", 4)
+        logs.send("noise /private/user/file libprivate.so")
+        logs.send("native: #03 pc 0000ffff libart.so (JNI_CreateJavaVM+200)")
+        logs.send("runtime.cc:611] Runtime aborting...")
+        val lines = logs.failure(true)
+        assertEquals(2, lines.size)
+        assertEquals("No specific guest error captured", lines.last())
+    }
+
+    @Test fun boundedBurstsReserveFatalAndStderrWithoutCrossStepState() {
+        val logs = ArtDiagnostics()
+        repeat(150) { logs.send("warning $it · could not open boot image", 5) }
+        repeat(100) { logs.send("error: item $it", 6) }
+        logs.send("runtime.cc:183] LoadNativeLibrary failed for libicu_jni.so")
+        logs.stderr("Error: " + "x ".repeat(5000))
+        val lines = logs.failure(true)
+        assertTrue("sample capped" in lines.first())
+        assertTrue(lines.any { "LoadNativeLibrary failed" in it })
+        assertTrue(lines.any { it.startsWith("stderr · Error:") })
+        assertTrue(lines.size <= 12 && lines.all { it.length <= 360 })
+        val next = ArtDiagnostics().apply { stderr("Failed to initialize runtime") }.failure(false)
+        assertTrue(next.first().contains("socket unavailable"))
+        assertTrue(next.any { "Failed to initialize runtime" in it })
+        assertFalse(next.any { "libicu" in it })
+    }
+}

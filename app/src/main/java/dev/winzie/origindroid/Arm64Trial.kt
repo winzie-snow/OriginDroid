@@ -19,9 +19,13 @@ internal enum class TrialStep(val label: String, val argv: List<String>) {
     READ("Toybox sha256sum", listOf(TOYBOX, "sha256sum", ART_FILE))
 }
 
-internal class TrialResult(val exit: Int, val text: String) {
+internal class TrialResult(val exit: Int, val text: String, private val stderr: String = "") {
     // Never include raw process output, host paths, addresses or document names.
     fun hint(): String {
+        // libc and JNI are often just frames in the abort dump. An exit
+        // status alone cannot identify the failing library or operation.
+        if (exit == 134) return "exit 134 · possible SIGABRT"
+        val text = stderr + "\n" + this.text
         val library = Regex("""\blib[A-Za-z0-9_+.-]{1,100}\.so\b""").findAll(text)
             .map { it.value }.distinct().take(3).joinToString(", ")
         val detail = when {
@@ -38,7 +42,6 @@ internal class TrialResult(val exit: Int, val text: String) {
             "CANNOT LINK EXECUTABLE" in text -> "linker error"
             "No such file" in text -> "missing file"
             "Unknown command" in text -> "applet unavailable"
-            exit == 134 -> "possible SIGABRT"
             exit == 139 -> "possible SIGSEGV"
             exit == 159 -> "possible SIGSYS"
             exit == 65 -> "check interpreter path"
@@ -101,7 +104,8 @@ internal object Arm64Trial {
     }
 
     private fun invoke(work: File, process: ProcessBuilder, label: String, progress: (String) -> Unit,
-                       log: TrialLog? = null, seconds: Long = 20): TrialResult {
+                       log: TrialLog? = null, diagnostics: ArtDiagnostics? = null,
+                       seconds: Long = 20): TrialResult {
         val status = "Running $label…"
         progress(status)
         val out = File.createTempFile("stdout-", ".tmp", work)
@@ -111,24 +115,38 @@ internal object Arm64Trial {
         } catch (_: IOException) {
             throw LayoutError("$label · unable to start the packaged loader")
         }
+        var stderr: String? = null
         try {
             child.outputStream.close()
             val start = System.nanoTime()
-            while (!child.waitFor(50, TimeUnit.MILLISECONDS)) {
+            while (child.isAlive) {
+                if (log == null || diagnostics == null || !log.receive(diagnostics)) {
+                    child.waitFor(50, TimeUnit.MILLISECONDS)
+                }
+                if (!child.isAlive) break
                 progress(status)
-                log?.drain()
                 layout(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(seconds), "$label timed out")
                 layout(out.length() + err.length() <= OUTPUT_LIMIT, "$label output limit")
             }
             layout(out.length() + err.length() <= OUTPUT_LIMIT, "$label output limit")
-            val exit = child.exitValue()
-            return TrialResult(exit, if (exit == 0) out.readText() else err.readText() + "\n" + out.readText())
+            // Only stdout can establish progress in the test.
+            stderr = err.readText()
+            return TrialResult(child.exitValue(), out.readText(), stderr)
         } finally {
             if (child.isAlive) {
                 child.destroyForcibly()
                 child.waitFor(2, TimeUnit.SECONDS)
             }
-            log?.drain()
+            if (diagnostics != null) {
+                log?.drain(diagnostics)
+                try {
+                    // On a timeout or output-limit stop, retain only a prefix.
+                    diagnostics.stderr(stderr ?: err.inputStream().use { input ->
+                        val bytes = ByteArray(OUTPUT_LIMIT.toInt())
+                        String(bytes, 0, input.read(bytes).coerceAtLeast(0), Charsets.UTF_8)
+                    })
+                } catch (_: IOException) { /* Keep the original failure. */ }
+            }
             out.delete()
             err.delete()
         }
@@ -137,18 +155,22 @@ internal object Arm64Trial {
     private fun runArt(tool: File, guest: TrialRoot, work: File, report: MutableList<String>,
                        progress: (String) -> Unit) {
         val nonce = ArtTrial.challenge()
-        TrialLog.open(guest.root).use { log ->
-            try {
-                ArtTrial.assess(nonce, report) { step ->
-                    log?.reset()
+        var last: ArtDiagnostics? = null
+        var socketAvailable = false
+        try {
+            ArtTrial.assess(nonce, report) { step ->
+                // Do not attribute a late version-query packet to Java startup.
+                val diagnostics = ArtDiagnostics()
+                last = diagnostics
+                TrialLog.open(guest.root).use { log ->
+                    socketAvailable = log != null
                     invoke(work, ArtTrial.command(tool, guest, step, nonce), step.label, progress,
-                        log, if (step == ArtStep.JAVA) 90 else 20)
+                        log, diagnostics, if (step == ArtStep.JAVA) 90 else 20)
                 }
-            } catch (error: LayoutError) {
-                val hint = log?.hint
-                if (hint != null) report += "Guest diagnostic · $hint"
-                throw error
             }
+        } catch (error: LayoutError) {
+            last?.let { report.addAll(it.failure(socketAvailable)) }
+            throw error
         }
     }
 
@@ -173,7 +195,7 @@ internal object Arm64Trial {
     @Synchronized
     internal fun <T> inWorkspace(base: File, block: (File) -> T): T {
         // Keep the private log socket within sockaddr_un.sun_path on Android.
-        val work = File(base, "od17")
+        val work = File(base, "od18")
         clear(work)
         layout(work.mkdir(), "Cannot create private trial space")
         return try { block(work) } finally { clear(work) }
@@ -182,7 +204,7 @@ internal object Arm64Trial {
     fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
             progress: (String) -> Unit, probe: ByteArray? = null): List<String> {
         val kind = if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.17 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.18 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")

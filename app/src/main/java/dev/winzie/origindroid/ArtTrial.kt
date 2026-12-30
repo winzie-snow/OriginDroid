@@ -65,7 +65,9 @@ internal object ArtTrial {
             val result = run(step)
             val rows = result.text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
             val entered = step == ArtStep.JAVA && "OD16_ENTER" in rows
-            if (entered) report += "Java · OriginProbe.main entered"
+            if (step == ArtStep.JAVA) {
+                report += if (entered) "Java · OriginProbe.main entered" else "Java · no main entry marker received"
+            }
             layout(result.exit == 0, "${step.label} · ${result.hint()}")
             when (step) {
                 ArtStep.LIST -> {

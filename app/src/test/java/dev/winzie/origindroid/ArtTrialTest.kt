@@ -170,10 +170,22 @@ class ArtTrialTest {
         }
     }
 
-    @Test fun onlyApprovedGuestErrorCategoriesReachPreview() {
-        assertEquals("native library loading · libjavacore.so", TrialLog.classify(
-            "dlopen failed at /data/user/0/PRIVATE/libjavacore.so for 0x4321"))
-        assertNull(TrialLog.classify("0xf00 /private/user/file libprivate.so"))
+    @Test fun stderrCannotProveJavaEntryOrTurnAnAbortIntoAPass() {
+        val report = mutableListOf<String>()
+        val error = assertThrows(LayoutError::class.java) {
+            ArtTrial.assess(nonce, report) {
+                if (it == ArtStep.JAVA) TrialResult(134, "", "$ok\nlibc.so JNI_CreateJavaVM")
+                else valid(it)
+            }
+        }
+        assertEquals("Java thread test · exit 134 · possible SIGABRT", error.message)
+        assertTrue("Java · no main entry marker received" in report)
+        assertFalse(report.any { "entered" in it || "passed" in it })
+        assertThrows(LayoutError::class.java) {
+            ArtTrial.assess(nonce, mutableListOf()) {
+                if (it == ArtStep.JAVA) TrialResult(0, "", ok) else valid(it)
+            }
+        }
         assertEquals("exit 1 · ART initialization failed",
             TrialResult(1, "Failed to initialize runtime (check log for details)").hint())
         assertThrows(CancellationException::class.java) {

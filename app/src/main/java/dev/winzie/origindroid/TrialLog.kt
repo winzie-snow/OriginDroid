@@ -6,83 +6,69 @@ import android.net.LocalSocketAddress
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
 
-/** Optional private sink for liblog in this temporary guest only. Never
- * connect to the phone's logd or retain arbitrary log text in a report. */
-internal class TrialLog private constructor(private val socket: LocalSocket) : Closeable {
+/** Only the test child's private log socket. Never open the phone's logd. */
+internal class TrialLog private constructor(private val socket: LocalSocket, private val path: File) : Closeable {
     private val buffer = ByteArray(5120)
-    private var fatal = false
-    var hint: String? = null
-        private set
+    private val poll = arrayOf(StructPollfd().apply {
+        fd = socket.fileDescriptor
+        events = OsConstants.POLLIN.toShort()
+    })
+    private var available = true
 
-    fun reset() {
-        hint = null
-        fatal = false
+    // Wake on incoming packets rather than sleeping through an abort dump.
+    // If polling is unavailable the caller will still check the child normally.
+    fun receive(diagnostics: ArtDiagnostics): Boolean {
+        if (!available) return false
+        try {
+            if (Os.poll(poll, 15) > 0) {
+                if (poll[0].revents.toInt() and OsConstants.POLLIN == 0) {
+                    available = false
+                    return false
+                }
+                drain(diagnostics)
+            }
+        } catch (error: ErrnoException) {
+            if (error.errno != OsConstants.EINTR) available = false
+        }
+        return available
     }
 
-    fun drain() {
-        // Bounded, nonblocking, on the existing I/O worker. Only text-buffer
-        // error/fatal diagnostics are interesting, never evidence of success.
-        repeat(64) {
+    fun drain(diagnostics: ArtDiagnostics) {
+        repeat(128) {
             val count = try {
                 Os.read(socket.fileDescriptor, buffer, 0, buffer.size)
             } catch (_: ErrnoException) { return }
               catch (_: IOException) { return }
-            if (count <= 12) return
-            val severity = buffer[11].toInt()
-            if (buffer[0].toInt() !in setOf(0, 3, 4) || severity !in 6..7 || fatal) return@repeat
-            val message = String(buffer, 12, count - 12, Charsets.UTF_8)
-            val selected = classify(message) ?: return@repeat
-            hint = selected
-            fatal = severity == 7
+            if (count <= 0) return
+            diagnostics.packet(buffer, count)
         }
     }
 
     override fun close() {
         try { socket.close() } catch (_: IOException) {}
+        path.delete()
     }
 
     companion object {
         fun open(root: File): TrialLog? {
-            val path = File(root, "dev/socket/logdw").absolutePath
-            if (path.toByteArray().size > 107) return null
+            val path = File(root, "dev/socket/logdw")
+            if (path.absolutePath.toByteArray().size > 107) return null
             val socket = LocalSocket(LocalSocket.SOCKET_DGRAM)
             return try {
-                socket.bind(LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM))
+                socket.bind(LocalSocketAddress(path.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
                 val fd = socket.fileDescriptor
                 val flags = Os.fcntlInt(fd, OsConstants.F_GETFL, 0)
                 Os.fcntlInt(fd, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
-                TrialLog(socket)
+                TrialLog(socket, path)
             } catch (_: Exception) {
                 try { socket.close() } catch (_: IOException) {}
                 null
             }
-        }
-
-        internal fun classify(line: String): String? {
-            val detail = when {
-                "cannot locate symbol" in line -> "unresolved symbol"
-                "public.libraries.txt" in line -> "public library configuration"
-                "preload" in line -> "library preloading"
-                "dlopen" in line || "LoadNativeLibrary" in line -> "native library loading"
-                "icu" in line.lowercase() -> "ICU initialization"
-                "pthread_create" in line -> "thread creation"
-                "/proc/" in line -> "process information"
-                "boot class path" in line.lowercase() || "bootclasspath" in line.lowercase() -> "boot class path"
-                "mmap" in line || "MemMap" in line -> "memory mapping"
-                "Permission denied" in line -> "permission denied"
-                "JNI" in line -> "JNI setup"
-                "Check failed" in line -> "runtime assertion"
-                else -> return null
-            }
-            // Only known platform names. Drop paths, tags, messages and addresses.
-            val name = listOf("libart.so", "libartpalette-system.so", "libnativehelper.so",
-                "libicu_jni.so", "libjavacore.so", "libopenjdk.so", "libnativeloader.so",
-                "libicuuc.so", "libicui18n.so", "libc.so").firstOrNull { it in line }
-            return if (name == null) detail else "$detail · $name"
         }
     }
 }

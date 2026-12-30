@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test17")
-    assert declares("OriginDroid Test 0.17") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test18")
+    assert declares("OriginDroid Test 0.18") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -40,6 +40,7 @@ with ZipFile(sys.argv[1]) as apk:
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
     assert not any(b"LOriginProbe;" in part for part in dex)
     for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
+                   b"Guest diagnostics", b"No specific guest error captured", b"no main entry marker received",
                    b"/apex/com.android.os.statsd/lib64", b"libstatspull.so", b"libstatssocket.so",
                    b"/apex/com.android.runtime/bin/linker64",
                    b"/apex/com.android.art/lib64/libart.so", b"/system/bin/toybox",
