@@ -2,6 +2,7 @@
 package dev.winzie.origindroid
 
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.CancellationException
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -65,7 +66,7 @@ class ArtTrialTest {
             assertFalse("LD_PRELOAD" in builder.environment())
             assertEquals(ArtTrial.jars.joinToString(":"), builder.environment()["BOOTCLASSPATH"])
             assertEquals(7, ArtTrial.jars.distinct().size)
-            assertEquals(ArtTrial.libraryDirs.joinToString(":"), builder.environment()["LD_LIBRARY_PATH"])
+            assertTrue(builder.environment().keys.none { it.startsWith("LD_") })
             assertEquals("/apex/com.android.os.statsd/lib64", ArtTrial.libraryDirs.last())
             when (step) {
                 ArtStep.LIST -> assertEquals(listOf(LINKER, "--list", DALVIK), args.drop(7))
@@ -83,6 +84,56 @@ class ArtTrialTest {
         }
     }
 
+    @Test fun configMatchesDalvikAndProcFallbackWithOneCopyOfTheGuestLibraries() {
+        val config = ArtTrial.linkerConfig()
+        assertEquals("/linkerconfig/ld.config.txt", ART_CONFIG)
+        val lines = config.trimEnd().lines()
+        assertEquals(listOf("dir.art = /apex/com.android.art/bin", "dir.art = /proc/self", "[art]"),
+            lines.take(3))
+        val settings = lines.drop(3).associate { it.substringBefore(" = ") to it.substringAfter(" = ") }
+        assertEquals(lines.size - 3, settings.size)
+        assertEquals("com_android_art", settings["additional.namespaces"])
+        for (ns in listOf("default", "com_android_art")) {
+            assertEquals("true", settings["namespace.$ns.visible"])
+            assertEquals("true", settings["namespace.$ns.isolated"])
+        }
+        val dirs = requireNotNull(settings["namespace.default.search.paths"]).split(':')
+        assertEquals(ArtTrial.libraryDirs, dirs)
+        assertEquals(listOf(BIONIC, "/apex/com.android.art/lib64", "/apex/com.android.i18n/lib64",
+            "/system/lib64", "/apex/com.android.conscrypt/lib64", STATS_LIB64), dirs)
+        assertEquals("default", settings["namespace.com_android_art.links"])
+        assertEquals("libicu_jni.so:libjavacore.so:libopenjdk.so",
+            settings["namespace.com_android_art.link.default.shared_libs"])
+        assertFalse(settings.keys.any { "allow_all_shared_libs" in it || "permitted.paths" in it ||
+            "com_android_art.search" in it })
+    }
+
+    @Test fun linkerFallbackOrWrongLibcStopsBeforeAcceptingTheJavaResult() {
+        for (warning in listOf("Warning: failed to find generated linker configuration from \"$ART_CONFIG\"",
+            "Warning: couldn't read '$ART_CONFIG' for '$DALVIK' (using default configuration instead)",
+            "$ART_CONFIG:7: warning: couldn't parse a property")) {
+            for (step in ArtStep.entries) {
+                val report = mutableListOf<String>()
+                val seen = mutableListOf<ArtStep>()
+                val error = assertThrows(LayoutError::class.java) {
+                    ArtTrial.assess(nonce, report) {
+                        seen += it
+                        if (it == step) TrialResult(0, valid(it).text, warning) else valid(it)
+                    }
+                }
+                assertEquals(step, seen.last())
+                assertTrue("configuration" in error.message.orEmpty())
+                assertFalse(report.any { "test passed" in it })
+            }
+        }
+        assertThrows(LayoutError::class.java) {
+            ArtTrial.assess(nonce, mutableListOf()) {
+                assertEquals(ArtStep.LIST, it)
+                TrialResult(0, "libc.so => /system/lib64/libc.so", valid(it).text)
+            }
+        }
+    }
+
     @Test fun generatedImagesStageSevenJarsModulesAndDlopenDependencies() {
         val dir = System.getenv("ORIGIN_FS_FIXTURES")
         assumeTrue(!dir.isNullOrBlank())
@@ -97,8 +148,18 @@ class ArtTrialTest {
                     val root = guest.root
                     assertFalse(File(root, DALVIK).exists())
                     assertFalse(File(root, STATS_LIB64).exists())
+                    val config = File(root, ART_CONFIG)
+                    assertFalse(config.exists())
                     assertThrows(LayoutError::class.java) { stager.prepareArt(tree, ByteArray(112)) }
+                    assertFalse(config.exists())
                     stager.prepareArt(tree, dex)
+                    assertEquals(ArtTrial.linkerConfig(), config.readText())
+                    assertFalse(Files.getPosixFilePermissions(config.toPath()).any { it.name.endsWith("_WRITE") })
+                    assertFalse(config.readText().contains(root.path))
+                    assertEquals(1, report.count { it.startsWith("Linker config ·") })
+                    for (name in ArtTrial.coreJni) {
+                        assertEquals(1, ArtTrial.libraryDirs.count { File(root, "$it/$name").isFile })
+                    }
                     assertEquals(1, report.count { it.startsWith("$STATS_APEX · version") })
                     assertTrue("libart.so → $STATS_LIB64/libstatspull.so · ARM64 ELF" in report)
                     assertTrue("libstatspull.so → $STATS_LIB64/libstatssocket.so · ARM64 ELF" in report)
@@ -166,6 +227,7 @@ class ArtTrialTest {
                 assertTrue(report.any { it.startsWith("libart.so needs libstatspull.so") })
                 assertFalse(report.any { "/outside/" in it })
                 assertFalse(File(root, PROBE_PATH).exists())
+                assertFalse(File(root, ART_CONFIG).exists())
             }
         }
     }

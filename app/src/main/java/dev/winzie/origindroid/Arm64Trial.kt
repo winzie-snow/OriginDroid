@@ -20,6 +20,13 @@ internal enum class TrialStep(val label: String, val argv: List<String>) {
 }
 
 internal class TrialResult(val exit: Int, val text: String, private val stderr: String = "") {
+    // A linker fallback can otherwise look like a successful dependency check.
+    fun configRejected(): Boolean = stderr.lineSequence().any {
+        "failed to find generated linker configuration" in it ||
+            "using default configuration instead" in it ||
+            (ART_CONFIG in it && ("couldn't read" in it || "couldn't parse" in it))
+    }
+
     // Never include raw process output, host paths, addresses or document names.
     fun hint(): String {
         // libc and JNI are often just frames in the abort dump. An exit
@@ -195,7 +202,7 @@ internal object Arm64Trial {
     @Synchronized
     internal fun <T> inWorkspace(base: File, block: (File) -> T): T {
         // Keep the private log socket within sockaddr_un.sun_path on Android.
-        val work = File(base, "od18")
+        val work = File(base, "od19")
         clear(work)
         layout(work.mkdir(), "Cannot create private trial space")
         return try { block(work) } finally { clear(work) }
@@ -204,7 +211,7 @@ internal object Arm64Trial {
     fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
             progress: (String) -> Unit, probe: ByteArray? = null): List<String> {
         val kind = if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.18 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.19 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")

@@ -74,6 +74,27 @@ class ArtDiagnosticsTest {
         assertEquals("No specific guest error captured", lines.last())
     }
 
+    @Test fun repeatedPathWarningsLeaveRoomForTheFirstNamespaceError() {
+        val logs = ArtDiagnostics()
+        repeat(60) {
+            logs.send("readlink(\"/proc/self/fd/$it\") failed: No such file or directory [fd=$it]", 6)
+            logs.send("warning: unable to get realpath for the library \"/system/lib64/liba$it.so\". " +
+                "Will use given path.", 6)
+        }
+        logs.send("readlink(\"/proc/self/fd/64\") failed: Permission denied [fd=64]", 6)
+        logs.send("Failed to get system namespace for loading libc.so", 6)
+        logs.send("Abort message: 'Failed to get system namespace for loading libc.so'", 7)
+        logs.stderr("WARNING: linker: $ART_CONFIG:4: warning: couldn't parse line")
+        val result = logs.failure(true)
+        assertEquals("Guest diagnostics · 123 warning/error packets", result.first())
+        assertTrue(result[1].startsWith("F · Abort message:"))
+        assertTrue(result.any { it.startsWith("E · Failed to get system namespace") })
+        assertTrue(result.any { "Permission denied" in it })
+        assertTrue(result.any { "couldn't parse" in it })
+        assertTrue(result.any { "missing ×60" in it && "used supplied path ×60" in it })
+        assertFalse(result.any { "liba" in it })
+    }
+
     @Test fun boundedBurstsReserveFatalAndStderrWithoutCrossStepState() {
         val logs = ArtDiagnostics()
         repeat(150) { logs.send("warning $it · could not open boot image", 5) }

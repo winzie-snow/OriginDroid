@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test18")
-    assert declares("OriginDroid Test 0.18") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test19")
+    assert declares("OriginDroid Test 0.19") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -23,7 +23,7 @@ with ZipFile(sys.argv[1]) as apk:
         if Path(entry).stem[3:] in tools:
             assert int.from_bytes(data[24:32], 'little') > 0, entry
     assert not any(p.endswith((".img", ".vrom", ".jks", ".keystore", ".apex", ".capex",
-                               "/libstatspull.so", "/libstatssocket.so")) for p in entries)
+                               "/libstatspull.so", "/libstatssocket.so", "ld.config.txt")) for p in entries)
     for filename in ("LICENSE", "NOTICE.md", "notices/TAWC-MIT.txt", "notices/ZSTD-BSD.txt", "notices/EROFS-MIT.txt", "notices/LZ4-BSD.txt"):
         assert apk.read("assets/licenses/" + Path(filename).name) == Path(filename).read_bytes()
     assert b"Java_dev_winzie_origindroid_OtaZstd_decode" in apk.read("lib/arm64-v8a/libota_zstd.so")
@@ -41,6 +41,8 @@ with ZipFile(sys.argv[1]) as apk:
     assert not any(b"LOriginProbe;" in part for part in dex)
     for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
                    b"Guest diagnostics", b"No specific guest error captured", b"no main entry marker received",
+                   b"/linkerconfig/ld.config.txt", b"namespace.default.visible = true",
+                   b"namespace.com_android_art.link.default.shared_libs =", b"resolved without LD_LIBRARY_PATH",
                    b"/apex/com.android.os.statsd/lib64", b"libstatspull.so", b"libstatssocket.so",
                    b"/apex/com.android.runtime/bin/linker64",
                    b"/apex/com.android.art/lib64/libart.so", b"/system/bin/toybox",

@@ -215,6 +215,8 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         // libnativeloader preloads every public library listed here. This
         // isolated test advertises only its three verified Bionic libraries.
         writeBytes("/system/etc/public.libraries.txt", "libc.so\nlibm.so\nlibdl.so\n".toByteArray())
+        writeBytes(ART_CONFIG, ArtTrial.linkerConfig().toByteArray())
+        report += "Linker config · default and com_android_art · staged and read back"
         writeBytes(PROBE_PATH, probe)
         for (path in listOf("/data/dalvik-cache/arm64", "/data/misc/apexdata/com.android.art/dalvik-cache/arm64",
             "/proc/self", "/dev/socket", "/system/framework")) {
@@ -244,8 +246,8 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         }
         enqueue("dalvikvm64", launcher.needed)
         // Dynamic entry points are explicit roots, not presumed DT_NEEDED edges.
-        enqueue("ART setup", listOf("libart.so", "libartpalette-system.so", "libicu_jni.so",
-            "libjavacore.so", "libopenjdk.so", "libnativehelper.so", "libnativeloader.so"))
+        enqueue("ART setup", listOf("libart.so", "libartpalette-system.so") + ArtTrial.coreJni +
+            listOf("libnativehelper.so", "libnativeloader.so"))
         val seen = mutableSetOf<String>()
         var statsChecked = false
         while (pending.isNotEmpty()) {

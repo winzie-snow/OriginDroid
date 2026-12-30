@@ -6,6 +6,7 @@ import java.security.SecureRandom
 
 internal const val DALVIK = "/apex/com.android.art/bin/dalvikvm64"
 internal const val PROBE_PATH = "/data/local/tmp/origin-probe.dex"
+internal const val ART_CONFIG = "/linkerconfig/ld.config.txt"
 internal const val STATS_APEX = "com.android.os.statsd"
 internal const val STATS_LIB64 = "/apex/$STATS_APEX/lib64"
 internal enum class ArtStep(val label: String) {
@@ -23,6 +24,27 @@ internal object ArtTrial {
     val libraryDirs = listOf(BIONIC, "/apex/com.android.art/lib64", "/apex/com.android.i18n/lib64",
         "/system/lib64", "/apex/com.android.conscrypt/lib64", STATS_LIB64)
     val statsLibraries = setOf("libstatspull.so", "libstatssocket.so")
+    val coreJni = listOf("libicu_jni.so", "libjavacore.so", "libopenjdk.so")
+
+    // OpenSystemLibrary accepts an exported default namespace. ART also
+    // requests these three JNI libraries on behalf of core-oj.jar. Route
+    // those requests back to the same guest objects, with no second Bionic.
+    // The dir rules match the executable, not library search locations.
+    // Bionic can keep /proc/self/exe when realpath fails in the trial root.
+    fun linkerConfig(): String = buildString {
+        appendLine("dir.art = ${DALVIK.substringBeforeLast('/')}")
+        appendLine("dir.art = /proc/self")
+        appendLine("[art]")
+        appendLine("additional.namespaces = com_android_art")
+        appendLine("namespace.default.isolated = true")
+        appendLine("namespace.default.visible = true")
+        appendLine("namespace.default.search.paths = ${libraryDirs.joinToString(":")}")
+        appendLine("namespace.com_android_art.isolated = true")
+        appendLine("namespace.com_android_art.visible = true")
+        appendLine("namespace.com_android_art.links = default")
+        appendLine("namespace.com_android_art.link.default.shared_libs = ${coreJni.joinToString(":")}")
+    }
+
     private val classPath = jars.joinToString(":")
     private val valid = Regex("[a-f0-9]{32}")
     fun challenge(): String = ByteArray(16).also { SecureRandom().nextBytes(it) }.trialHex()
@@ -42,6 +64,7 @@ internal object ArtTrial {
         val args = listOf(tool.absolutePath, "-r", guest.root.absolutePath, "--host-user",
             "-b", "/dev/urandom:/dev/urandom:ro", "--") + argv
         return ProcessBuilder(args).directory(guest.root).apply {
+            // No LD_LIBRARY_PATH override to conceal a missing config path.
             environment().apply {
                 clear()
                 put("PATH", "/system/bin:/apex/com.android.art/bin")
@@ -54,7 +77,6 @@ internal object ArtTrial {
                 put("ANDROID_APEX_DATA", "/data/misc/apexdata")
                 put("TMPDIR", "/data/local/tmp")
                 put("BOOTCLASSPATH", classPath)
-                put("LD_LIBRARY_PATH", libraryDirs.joinToString(":"))
             }
         }
     }
@@ -69,11 +91,12 @@ internal object ArtTrial {
                 report += if (entered) "Java · OriginProbe.main entered" else "Java · no main entry marker received"
             }
             layout(result.exit == 0, "${step.label} · ${result.hint()}")
+            layout(!result.configRejected(), "${step.label} · guest linker configuration missing or rejected")
             when (step) {
                 ArtStep.LIST -> {
                     layout(rows.any { it.split(Regex("\\s+")).take(3) ==
                         listOf("libc.so", "=>", "$BIONIC/libc.so") }, "dalvikvm64 · unconfirmed libc.so")
-                    report += "dalvikvm64 · linker resolved the runtime APEX libc.so"
+                    report += "dalvikvm64 · runtime APEX libc.so resolved without LD_LIBRARY_PATH"
                 }
                 ArtStep.VERSION -> {
                     val version = rows.mapNotNull {

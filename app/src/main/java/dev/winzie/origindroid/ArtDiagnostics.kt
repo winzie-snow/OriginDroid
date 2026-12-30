@@ -12,6 +12,8 @@ internal class ArtDiagnostics {
     private var clipped = false
     private var errorOutput = ""
     private var packets = 0
+    private var fdMisses = 0
+    private var pathFallbacks = 0
 
     // Android text datagrams are an 11-byte packed header, one priority byte,
     // a NUL-terminated tag and the message. Never export the tag, TID or time.
@@ -24,6 +26,19 @@ internal class ArtDiagnostics {
         while (end < count && data[end] != 0.toByte()) end++
         if (end + 1 >= count) return
         packets++
+        // A single library can produce both messages. Count just these
+        // known single-line errors before they fill all 32 error slots.
+        if (priority == 6 && count - end <= 512) {
+            val message = String(data, end + 1, count - end - 1, Charsets.UTF_8).trimEnd('\u0000', '\n')
+            if (fdMissing.matches(message)) {
+                fdMisses++
+                return
+            }
+            if (pathFallback.matches(message)) {
+                pathFallbacks++
+                return
+            }
+        }
         val limit = when (priority) { 5 -> 16; 6 -> 32; else -> 64 }
         if (++received[priority] > limit) {
             clipped = true
@@ -55,7 +70,7 @@ internal class ArtDiagnostics {
                 if (!abort && dumpLine.containsMatchIn(line)) continue
                 val body = line.substringAfter("] ").trimStart()
                 // Free-form thread dumps and unrelated log text stay private.
-                if (!abort && !failureText.containsMatchIn(line) &&
+                if (!abort && ART_CONFIG !in line && !failureText.containsMatchIn(line) &&
                     !(source == "F" && sourceLocation.containsMatchIn(line) && body.length >= 3)) continue
                 val safe = sanitize(line)
                 if (safe.isBlank() || safe in details) continue
@@ -84,13 +99,17 @@ internal class ArtDiagnostics {
         selected += details.values.filter { it.startsWith("W · ") }.takeLast(2)
         return buildList {
             add("Guest diagnostics · $socket")
-            if (selected.isEmpty()) add("No specific guest error captured")
-            addAll(selected.take(10))
+            val repeated = fdMisses + pathFallbacks > 0
+            if (selected.isEmpty() && !repeated) add("No specific guest error captured")
+            addAll(selected.take(if (repeated) 9 else 10))
+            if (repeated) add("Linker · /proc/self/fd missing ×$fdMisses · used supplied path ×$pathFallbacks")
             if (frames.isNotEmpty()) add("ART stack sample · " + frames.joinToString(" → "))
         }
     }
 
     private companion object {
+        val fdMissing = Regex("""readlink\("/proc/self/fd/(\d{1,7})"\) failed: No such file or directory \[fd=\1\]""")
+        val pathFallback = Regex("""warning: unable to get realpath for the library "/(?:apex|system)/[A-Za-z0-9_+./-]+"\. Will use given path\.""")
         val critical = Regex("""(?i)abort message|check failed|assertion .{0,128}failed|JNI DETECTED ERROR|LoadNativeLibrary failed|UnsatisfiedLinkError|NoClassDefFoundError|ExceptionInInitializerError|cannot locate symbol|dlopen failed|fatal error|FATAL EXCEPTION""")
         val failureText = Regex("""(?i)failed|failure|exception|cannot |can't |could not |unable to |denied|not found|missing |invalid |unexpected |unknown option|unrecognized |not permitted|no such file|out of memory|no space|not accessible|not supported|not initialized|not available|error:|sigabrt|fatal signal|pending throwable|caused by:|aborting due to|JNI_ERR|in call to |no such method|no such field|no implementation found""")
         val sourceLocation = Regex("""\b[\w.-]{1,96}\.(?:cc|cpp|c|h|java):\d{1,7}\]""")
