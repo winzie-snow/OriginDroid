@@ -14,3 +14,62 @@ for n in {1..320}; do touch "$src/system/framework/generated-$n.jar"; done
 dd if=/dev/zero of="$src/system/apex/fixture.apex" bs=4096 count=20 status=none
 mkfs.erofs -zlz4 "$dir/system.erofs" "$src"
 mke2fs -q -t ext4 -b 4096 -d "$src" -F "$dir/system.ext4" 8192
+
+# Package independent filesystems as minimal APEX-shaped test archives.
+# The generated header bytes are data for the inspector, never executable.
+export FIX_DIR="$dir"
+mkdir -p "$dir/runtime/"{bin,lib64/bionic} "$dir/art/"{lib64,bin,javalib} \
+    "$dir/modules/system/"{apex,bin,etc/init/hw} "$dir/modules/etc/vintf"
+python3 - <<'PY'
+import os,random
+from pathlib import Path
+base=Path(os.environ["FIX_DIR"])
+header = b'\x7fELF\x02\x01\x01' + bytes(9) + b'\x03\0\xb7\0' + bytes(44)
+for path in ["runtime/bin/linker64", "runtime/lib64/bionic/libc.so", "runtime/lib64/bionic/libdl.so",
+             "runtime/lib64/bionic/libm.so", "art/lib64/libart.so", "art/bin/dex2oat64", "art/bin/artd",
+             "modules/system/bin/app_process64", "modules/system/bin/init", "modules/system/bin/servicemanager",
+             "modules/system/bin/surfaceflinger"]:
+    (base/path).write_bytes(header + (path.encode() + b'\0'*46)*2200)
+(base/"art/javalib/core-oj.jar").write_bytes(b"sample")
+props = "ro.zygote=zygote64\nro.build.version.sdk=35\n" + "unknown=PRIVATE_FIXTURE\n"*3300
+(base/"modules/system/build.prop").write_text(props)
+(base/"modules/system/etc/init/hw/init.zygote64.rc").write_text(
+    "service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server\n" +
+    "# example\n"*2000)
+(base/"modules/etc/vintf/manifest.xml").write_text("<manifest><hal><name>android.hardware.graphics.composer3</name></hal></manifest>" + " "*32000)
+# Retain enough varied data to test both stored and compressed clusters.
+rng=random.Random(74)
+(base/"runtime/testdata").write_bytes(b"".join(rng.randbytes(8000) + b"test"*5000 for _ in range(40)))
+PY
+ln -s /system/bin/init "$dir/modules/init"
+ln -s /apex/com.android.runtime/bin/linker64 "$dir/modules/system/bin/linker64"
+mkfs.erofs -zlz4 "$dir/runtime.img" "$dir/runtime"
+mke2fs -q -t ext4 -b 4096 -d "$dir/art" -F "$dir/art.img" 4096
+python3 - <<'PY'
+from pathlib import Path
+import os,io,zipfile
+base=Path(os.environ["FIX_DIR"])
+apex=base/"modules/system/apex"
+def package(name,entry,payload,codec=zipfile.ZIP_STORED,version=7):
+    with io.BytesIO() as b:
+        with zipfile.ZipFile(b,"w") as z:
+            z.writestr("apex_manifest.pb",bytes([10,len(name)])+name.encode()+bytes([16,version]))
+            z.writestr(entry, payload,compress_type=codec)
+        return b.getvalue()
+for module in ("art","runtime"):
+    name="com.android."+module
+    body=(base/(module+".img")).read_bytes()
+    data=package(name,"apex_payload.img",body)
+    (apex/(name+".apex")).write_bytes(data)
+    if module=="art":
+        for v in (7,8):
+            (apex/("compressed%d.capex"%v)).write_bytes(package(name,"original_apex",data,zipfile.ZIP_DEFLATED,v))
+    if module=="runtime":
+        bad=bytearray(data)
+        bad[data.index(body)+1050]^=1
+        (apex/"damaged.apex").write_bytes(bad)
+PY
+mkfs.erofs -zlz4 "$dir/modules.erofs" "$dir/modules"
+mkfs.erofs -zlz4hc -C16384 "$dir/large.erofs" "$dir/modules"
+mkfs.erofs -Elegacy-compress -zlz4 "$dir/legacy.erofs" "$dir/modules"
+mke2fs -q -t ext4 -b 4096 -d "$dir/modules" -F "$dir/modules.ext4" 16384

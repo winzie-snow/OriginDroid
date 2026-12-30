@@ -59,3 +59,16 @@ add_library(ota_zstd SHARED ota_zstd.c ${DECODER})
 target_include_directories(ota_zstd PRIVATE "${ZSTD}")
 target_compile_definitions(ota_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
 target_compile_options(ota_zstd PRIVATE -fvisibility=hidden)
+
+# No mount helpers, image writers, device openers, or kernel interfaces.
+get_filename_component(ERO "${UP}/../erofs" ABSOLUTE)
+get_filename_component(LZ4 "${UP}/../lz4/lib" ABSOLUTE)
+add_library(origin_erofs SHARED erofs/reader.c
+    ${ERO}/lib/data.c ${ERO}/lib/namei.c ${ERO}/lib/zmap.c ${ERO}/lib/decompress.c
+    ${LZ4}/lz4.c ${DECODER})
+target_include_directories(origin_erofs BEFORE PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/erofs" "${ERO}/include" "${LZ4}" "${ZSTD}")
+target_compile_definitions(origin_erofs PRIVATE NDEBUG _GNU_SOURCE HAVE_CONFIG_H
+    ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
+target_compile_options(origin_erofs PRIVATE -fvisibility=hidden)
+target_link_libraries(origin_erofs PRIVATE z)

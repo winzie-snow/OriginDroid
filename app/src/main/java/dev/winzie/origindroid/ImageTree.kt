@@ -61,24 +61,50 @@ internal abstract class ImageTree(val source: ImageBlocks, val format: String) {
         layout('/' !in s && '\u0000' !in s && id >= 0 && into.put(s, id) == null, "Invalid directory entry")
     }
 
+    protected open val compressed: ErofsInput? = null
+
     fun prefix(file: DiskNode, maximum: Int): ByteArray? {
-        if (!file.regular || file.encoding !in setOf("flat", "inline", "extents")) return null
+        if (!file.regular) return null
+        if (file.encoding !in setOf("flat", "inline", "extents") &&
+            (file.encoding != "compressed" || compressed == null)) return null
         layout(maximum in 1..262144, "File sample limit")
-        val bytes = ByteArray(minOf(file.size, maximum.toLong()).toInt())
+        return readFile(file, 0, minOf(file.size, maximum.toLong()).toInt())
+    }
+
+    fun linkText(file: DiskNode): String? {
+        if (!file.symlink || file.encoding !in setOf("flat", "inline", "extents") ||
+            file.size !in 1..192) return null
+        val target = data(file, 0, file.size.toInt()).array().toString(Charsets.UTF_8)
+        if (!target.matches(Regex("[A-Za-z0-9._/@+-]{1,192}")) ||
+            target.removePrefix("/").split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+        return target.takeIf { !it.startsWith('/') || it.startsWith("/system/") ||
+            it.startsWith("/apex/") || it.startsWith("/vendor/") }
+    }
+
+    fun readFile(file: DiskNode, at: Long, count: Int): ByteArray {
+        layout(file.regular && count in 0..262144 && at in 0..file.size - count, "Invalid file range")
+        if (count == 0) return ByteArray(0)
+        if (file.encoding == "compressed")
+            return (compressed ?: throw LayoutError("Compressed body requires a verified image")).read(file, at, count)
+        layout(file.encoding in setOf("flat", "inline", "extents"), "Unsupported file layout")
+        val bytes = ByteArray(count)
         var pos = 0
         while (pos < bytes.size) {
-            val n = minOf(block, bytes.size - pos)
-            data(file, pos / block, n).get(bytes, pos, n)
+            val skip = ((at + pos) % block).toInt()
+            val n = minOf(block - skip, bytes.size - pos)
+            val buf = data(file, ((at + pos) / block).toInt(), skip + n)
+            buf.position(skip)
+            buf.get(bytes, pos, n)
             pos += n
         }
         return bytes
     }
 
     companion object {
-        fun open(source: ImageBlocks): ImageTree {
+        fun open(source: ImageBlocks, verified: Boolean = false): ImageTree {
             val sb = source.read(1024, 1024)
             val tree = when {
-                sb.le32(0) == 0xe0f5e1e2L -> ErofsTree(source, sb)
+                sb.le32(0) == 0xe0f5e1e2L -> ErofsTree(source, sb, verified)
                 sb.le16(56) == 0xef53 -> ExtTree(source, sb)
                 else -> throw LayoutError("Unrecognised filesystem")
             }
@@ -90,9 +116,10 @@ internal abstract class ImageTree(val source: ImageBlocks, val format: String) {
 
 // Linux EROFS on-disk format. Directory entries are 12 bytes. Names follow
 // in the same block. Flat inline inodes store their last partial block after xattrs.
-private class ErofsTree(source: ImageBlocks, sb: ByteBuffer) : ImageTree(source, "EROFS") {
+private class ErofsTree(source: ImageBlocks, sb: ByteBuffer, verified: Boolean) : ImageTree(source, "EROFS") {
     override val root = sb.le16(14).toLong()
     override val block = 1 shl sb.octet(12)
+    override val compressed by lazy { if (verified && block == 4096) ErofsInput(source) else null }
     private val meta = sb.le32(40) * block
     private val end = sb.le32(36) * block
     init {
@@ -198,20 +225,28 @@ private class ExtTree(source: ImageBlocks, sb: ByteBuffer) : ImageTree(source, "
         while (true) {
             val count = page.le16(2)
             layout(page.le16(0) == 0xf30a && page.le16(6) == depth &&
-                count in 1..page.le16(4) && page.le16(4) <= (page.limit() - 12) / 12, "Invalid ext4 extent node")
+                count <= page.le16(4) && page.le16(4) in 1..(page.limit() - 12) / 12 &&
+                (count != 0 || depth == 0), "Invalid ext4 extent node")
             var entry = 0
             for (i in 1..count) {
                 val p = i * 12
                 if (page.le32(p) > index) break
                 entry = p
             }
+            if (entry == 0 && node.regular) return ByteArray(n).little()
             layout(entry != 0, "Missing ext4 extent")
             if (depth == 0) {
                 val delta = index - page.le32(entry)
-                val len = page.le16(entry + 4)
+                val encoded = page.le16(entry + 4)
+                val len = if (encoded > 32768) encoded - 32768 else encoded
                 val base = page.le32(entry + 8)
-                layout(len in 1..32768 && delta in 0 until len.toLong() &&
+                layout(len in 1..32768 && delta >= 0 &&
                     page.le16(entry + 6) == 0 && base in 1..blocks - len, "Invalid ext4 data extent")
+                // An ext4 file can have holes even inside a stored APEX payload.
+                if (encoded > 32768 || delta >= len) {
+                    layout(node.regular, "Unmapped directory extent")
+                    return ByteArray(n).little()
+                }
                 return source.read((base + delta) * block, n)
             }
             val next = page.le32(entry + 4)

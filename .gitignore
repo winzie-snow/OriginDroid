@@ -31,3 +31,5 @@ screenshots/
 *.qcow2
 /phone-output/
 /third_party/zstd/
+/third_party/erofs/
+/third_party/lz4/

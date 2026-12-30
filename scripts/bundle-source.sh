@@ -17,11 +17,22 @@ git -C "$engine" archive HEAD -- LICENSE README.md app/src/main/cpp rom/hwc \
 {
   echo "OriginDroid $(git rev-parse HEAD)"
   echo "Zstandard $(git -C third_party/zstd rev-parse HEAD)"
+  echo "liberofs $(git -C third_party/erofs rev-parse HEAD)"
+  echo "LZ4 $(git -C third_party/lz4 rev-parse HEAD)"
   echo "Wayondroid $(git -C "$engine" rev-parse HEAD)"
 } > "$src/REVISIONS.txt"
 mkdir -p "$src/third_party/zstd"
 git -C third_party/zstd archive HEAD -- LICENSE COPYING lib/common lib/decompress lib/zstd.h \
     lib/zstd_errors.h lib/zdict.h | tar -x -C "$src/third_party/zstd"
+mkdir -p "$src/third_party/erofs" "$src/third_party/lz4"
+reader_files=(include/erofs_fs.h include/erofs/{atomic,config,decompress,defs,err,internal,io,list,print,trace}.h
+              lib/{data,decompress,namei,zmap}.c lib/liberofs_fragments.h)
+git -C third_party/erofs archive HEAD -- COPYING LICENSES/MIT "${reader_files[@]}" | tar -x -C "$src/third_party/erofs"
+for path in "${reader_files[@]}"; do
+  grep -qE 'SPDX-License-Identifier: (GPL-2.0[+] OR )?MIT' "$src/third_party/erofs/$path"
+done
+git -C third_party/lz4 archive HEAD -- lib/LICENSE lib/lz4.c lib/lz4.h | tar -x -C "$src/third_party/lz4"
+cmp "$src/notices/LZ4-BSD.txt" "$src/third_party/lz4/lib/LICENSE"
 cmp "$src/notices/ZSTD-BSD.txt" "$src/third_party/zstd/LICENSE"
 cmp "$src/LICENSE" "$src/$engine/LICENSE"
 cmp "$src/notices/TAWC-MIT.txt" "$src/$engine/tawcroot/LICENSE.MIT"

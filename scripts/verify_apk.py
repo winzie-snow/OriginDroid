@@ -4,14 +4,14 @@ from zipfile import ZipFile
 from pathlib import Path
 
 tools = {"origin_engine", "vine_wl", "vine_lmkd", "vine_pulse", "tawcroot", "binderd"}
-libraries = {"androidx.graphics.path", "origin_display", "ota_zstd", "probe", "vine_vold_shim", "vine_gralloc"}
+libraries = {"androidx.graphics.path", "origin_display", "origin_erofs", "ota_zstd", "probe", "vine_vold_shim", "vine_gralloc"}
 with ZipFile(sys.argv[1]) as apk:
     entries = apk.namelist()
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test13")
-    assert declares("OriginDroid Test 0.13") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test14")
+    assert declares("OriginDroid Test 0.14") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -23,9 +23,10 @@ with ZipFile(sys.argv[1]) as apk:
         if Path(entry).stem[3:] in tools:
             assert int.from_bytes(data[24:32], 'little') > 0, entry
     assert not any(p.endswith((".img", ".vrom", ".jks", ".keystore")) for p in entries)
-    for filename in ("LICENSE", "NOTICE.md", "notices/TAWC-MIT.txt", "notices/ZSTD-BSD.txt"):
+    for filename in ("LICENSE", "NOTICE.md", "notices/TAWC-MIT.txt", "notices/ZSTD-BSD.txt", "notices/EROFS-MIT.txt", "notices/LZ4-BSD.txt"):
         assert apk.read("assets/licenses/" + Path(filename).name) == Path(filename).read_bytes()
     assert b"Java_dev_winzie_origindroid_OtaZstd_decode" in apk.read("lib/arm64-v8a/libota_zstd.so")
+    assert b"Java_dev_winzie_origindroid_ErofsInput_decode" in apk.read("lib/arm64-v8a/liborigin_erofs.so")
     display = apk.read("lib/arm64-v8a/liborigin_display.so")
     for method in (b"attach", b"frames", b"detach"):
         assert b"Java_dev_winzie_origindroid_NativeScreen_" + method in display

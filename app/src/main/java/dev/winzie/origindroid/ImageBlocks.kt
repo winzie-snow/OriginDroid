@@ -19,10 +19,12 @@ internal interface ImageBlocks {
     fun read(at: Long, length: Int): ByteBuffer
 }
 
-internal class RawImage(private val input: FileChannel, private val tick: () -> Unit = {}) : ImageBlocks {
+internal class RawImage(private val input: FileChannel, moduleScan: Boolean = false,
+                        private val tick: () -> Unit = {}) : ImageBlocks {
     override val size = input.size()
-    private var budget = 64L * 1024 * 1024
-    private var requests = 200000
+    // Streaming the two core APEX files requires more than the metadata-only budget.
+    private var budget = (if (moduleScan) 2048L else 64L) * 1024 * 1024
+    private var requests = if (moduleScan) 600000 else 200000
     init { layout(size in 4..MAX_IMAGE, "Unsupported image size") }
 
     override fun read(at: Long, length: Int): ByteBuffer {

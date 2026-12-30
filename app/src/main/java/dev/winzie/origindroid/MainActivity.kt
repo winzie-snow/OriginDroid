@@ -93,7 +93,7 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test13")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test14")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
@@ -251,9 +251,9 @@ private fun App(model: GuestModel) {
                                     TextButton(onClick = { checkJob?.cancel() }) { Text("Cancel check") }
                                 } else if (selected != null) {
                                     if (firmware?.preview?.canListFiles == true) {
-                                        Text("Check the runtime, launcher and vendor files. For the X100 ZIP, allow 9 GB of temporary space and keep the app open.")
+                                        Text("Check ARM64 startup files and prepare the ART and runtime modules offline. Allow 10 GB free for the X100 ZIP. Keep the app open.")
                                         Button(onClick = { selected?.let { checkImages(it, inventory = true) } }, enabled = !busy) {
-                                            Text("Inspect Android files")
+                                            Text("Check Android runtime")
                                         }
                                     }
                                     if (firmware?.preview?.canVerify == true) {

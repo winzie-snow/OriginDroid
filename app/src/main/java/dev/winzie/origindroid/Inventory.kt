@@ -28,12 +28,12 @@ internal fun imagePreview(file: FileChannel): Inspection? {
         first.le16(1080) == 0xef53 -> "ext4 candidate"
         else -> return null
     }
-    return Inspection(SYSTEM_IMAGE, true, listOf("$type · unverified local image. Select Inspect Android files to read its layout."))
+    return Inspection(SYSTEM_IMAGE, true, listOf("$type · unverified local image. Select Check Android runtime to read its layout."))
 }
 
 internal object Inventory {
     private val targets = listOf("system", "system_ext", "product", "vendor", "odm")
-    private const val FOOTER = "Offline file inventory only. Names are clues. No compatibility or boot test."
+    private const val FOOTER = "Temporary offline checks only. APEX signatures and boot compatibility are unverified. Nothing executed."
 
     fun inspect(file: FileChannel, scratch: File, progress: (String) -> Unit): List<String> {
         return try {
@@ -60,11 +60,11 @@ internal object Inventory {
                     fromPayload(file, requireNotNull(e?.layout), scratch, progress) + FOOTER
             } else {
                 progress("Reading system image…")
-                val raw = RawImage(file) { progress("Reading system image…") }
+                val raw = RawImage(file, moduleScan = true) { progress("Reading system image…") }
                 val sparse = raw.read(0, 4).le32(0) == 0xed26ff3aL
                 val tree = ImageTree.open(if (sparse) SparseImage(raw) else raw)
                 listOf("Standalone ${if (sparse) "sparse" else "raw"} image · source and checksum unchecked") +
-                    AndroidInventory(tree, "system").report() + FOOTER
+                    AndroidInventory(tree, "system", ApexReader(scratch, false, progress)).report() + FOOTER
             }
         } catch (e: CancellationException) {
             throw e
@@ -97,7 +97,7 @@ internal object Inventory {
                 continue
             }
             val size = requireNotNull(image.bytes)
-            layout(scratch.usableSpace >= size + 256L * 1048576, "Allow 9 GB free on internal storage and try again.")
+            layout(scratch.usableSpace >= size + 1280L * 1048576, "Allow 10 GB free on internal storage and try again.")
             progress("Preparing $name…")
             val temp = File.createTempFile("inventory-", ".tmp", scratch)
             try {
@@ -112,8 +112,8 @@ internal object Inventory {
                     verified++
                     val message = "Reading $name folders…"
                     progress(message)
-                    val tree = ImageTree.open(RawImage(output) { progress(message) })
-                    result += AndroidInventory(tree, name).report()
+                    val tree = ImageTree.open(RawImage(output, moduleScan = true) { progress(message) }, verified = true)
+                    result += AndroidInventory(tree, name, ApexReader(scratch, true, progress)).report()
                     listed++
                 }
             } catch (e: CancellationException) {

@@ -15,15 +15,15 @@ android {
         manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.13-native"
+        versionCode = 14
+        versionName = "0.14-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // Temporary independent test install. CI uses disposable debug keys.
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".test13"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.13"
+        applicationIdSuffix = ".test14"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.14"
     }
     // The optional download build cannot launch guests or package their tools.
     buildTypes.create("repair") {
@@ -85,7 +85,10 @@ val buildTestDecoder = tasks.register<Exec>("buildTestDecoder") {
     inputs.files(file("src/main/cpp/ota_zstd.c"), file("src/main/cpp/ota_stream.h"),
         rootProject.file("scripts/test-decoder.sh"),
         rootProject.file("third_party/zstd/lib"))
+    inputs.files(file("src/main/cpp/erofs"), rootProject.file("third_party/erofs/include"),
+        rootProject.file("third_party/erofs/lib"), rootProject.file("third_party/lz4/lib"))
     outputs.file(decoderDir.map { it.file("libota_zstd.so") })
+    outputs.file(decoderDir.map { it.file("liborigin_erofs.so") })
 }
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     dependsOn(buildTestDecoder)

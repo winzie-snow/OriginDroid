@@ -27,3 +27,19 @@ test "$(git -C "$zdir" rev-parse HEAD)" = "$zpin"
 git -C "$zdir" diff --exit-code HEAD
 cmp notices/ZSTD-BSD.txt "$zdir/LICENSE"
 echo "Verified Zstandard $zpin"
+
+# Only selected read-only liberofs files and the BSD-licensed LZ4 library.
+fetch_reader_source() {
+  local dir="$1" upstream="$2" revision="$3"
+  if [[ ! -e "$dir" ]]; then
+    git init -q "$dir"
+    git -C "$dir" fetch --quiet --depth=1 "$upstream" "$revision"
+    git -C "$dir" checkout -q --detach FETCH_HEAD
+  fi
+  test "$(git -C "$dir" rev-parse HEAD)" = "$revision"
+  git -C "$dir" diff --exit-code HEAD
+}
+fetch_reader_source third_party/erofs https://github.com/erofs/erofs-utils.git f36cadb5c563995ab3aa8572a60ed6b721b9557d
+fetch_reader_source third_party/lz4 https://github.com/lz4/lz4.git ebb370ca83af193212df4dcbadcc5d87bc0de2f0
+cmp notices/LZ4-BSD.txt third_party/lz4/lib/LICENSE
+grep -q '^Valid-License-Identifier: MIT' third_party/erofs/LICENSES/MIT
