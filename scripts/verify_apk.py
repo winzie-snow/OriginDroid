@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test15")
-    assert declares("OriginDroid Test 0.15") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test16")
+    assert declares("OriginDroid Test 0.16") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -33,8 +33,13 @@ with ZipFile(sys.argv[1]) as apk:
     engine = apk.read("lib/arm64-v8a/liborigin_engine.so")
     loader = apk.read("lib/arm64-v8a/libtawcroot.so")
     assert b"--host-user" in loader
-    dex = [apk.read(p) for p in entries if p.endswith(".dex")]
-    for marker in (b"Run ARM64 test", b"/apex/com.android.runtime/bin/linker64",
+    probe = apk.read("assets/origin-probe.dex")
+    assert 112 <= len(probe) <= 65536 and probe.startswith(b"dex\n")
+    assert all(s in probe for s in (b"LOriginProbe;", b"OD16_ENTER", b"OD16_OK", b"java.vm.name", b"os.arch"))
+    dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
+    assert not any(b"LOriginProbe;" in part for part in dex)
+    for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
+                   b"/apex/com.android.runtime/bin/linker64",
                    b"/apex/com.android.art/lib64/libart.so", b"/system/bin/toybox",
                    b"61d232315ad773bd4820c76c175efe6a61cd8a9a257508db588032be213e15f7"):
         assert any(marker in part for part in dex), marker

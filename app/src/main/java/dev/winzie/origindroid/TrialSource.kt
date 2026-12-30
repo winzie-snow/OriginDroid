@@ -25,7 +25,7 @@ internal object TrialImages {
     // developer.android.com/topic/generic-system-image/releases, Android 15 QPR2,
     // aosp_arm64-exp-BP1A.250405.005.C1-13151952-61d23231.zip (no GMS).
     private const val GOOGLE_SHA256 = "61d232315ad773bd4820c76c175efe6a61cd8a9a257508db588032be213e15f7"
-    private const val RESERVE = 1536L * 1048576
+    private const val RESERVE = 2048L * 1048576
 
     private fun x100(file: FileChannel, out: FileChannel, work: File, progress: (String) -> Unit) {
         val ota = Inventory.verifiedX100(file, progress)
@@ -36,7 +36,7 @@ internal object TrialImages {
         layout(plan.reason == null && plan.writes.all { it.code == 6 || it.hash != null },
             "Incomplete X100 system manifest")
         val size = requireNotNull(image.bytes)
-        layout(work.usableSpace >= size + RESERVE, "Allow 10 GB free for the X100 test")
+        layout(work.usableSpace >= size + RESERVE, "Allow 11 GB free for the X100 test")
         layout(reader.verify(image, plan, progress, mutableListOf(), out) && out.size() == size,
             "The system image did not verify. Reselect the repaired ZIP.")
     }
@@ -92,8 +92,8 @@ internal object TrialImages {
         }
     }
 
-    fun prepare(source: TrialSource, file: FileChannel, work: File, report: MutableList<String>,
-                progress: (String) -> Unit): TrialRoot {
+    fun withSystem(source: TrialSource, file: FileChannel, work: File, report: MutableList<String>,
+                   progress: (String) -> Unit, use: (ImageTree) -> Unit) {
         val temp = File.createTempFile("system-", ".tmp", work)
         return RandomAccessFile(temp, "rw").use { handle ->
             layout(temp.delete(), "Cannot isolate system scratch file")
@@ -112,7 +112,7 @@ internal object TrialImages {
             val sparse = raw.read(0, 4).le32(0) == 0xed26ff3aL
             val tree = ImageTree.open(if (sparse) SparseImage(raw) else raw, verified = true)
             report += "System · ${if (sparse) "sparse" else "raw"} ${tree.format}"
-            TrialStager(work, report, progress).prepare(tree)
+            use(tree)
         }
     }
 }

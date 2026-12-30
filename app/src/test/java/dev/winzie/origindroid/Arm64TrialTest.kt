@@ -153,7 +153,9 @@ class Arm64TrialTest {
                     TrialImages.readGsi(input.channel, dest.channel, dir, expected) { throw CancellationException() }
                 }
                 assertThrows(LayoutError::class.java) {
-                    TrialImages.prepare(TrialSource.AOSP, input.channel, dir, mutableListOf()) {}
+                    TrialImages.withSystem(TrialSource.AOSP, input.channel, dir, mutableListOf(), {}) {
+                        fail("Unverified GSI reached staging")
+                    }
                 }
                 TrialImages.readGsi(input.channel, dest.channel, dir, expected) {}
                 assertEquals(img.size.toLong(), dest.length())

@@ -16,6 +16,7 @@ with ZipFile(sys.argv[1]) as archive:
     def declared(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
 
+    assert "assets/origin-probe.dex" not in names
     assert declared("dev.winzie.origindroid.runtime.test12")
     assert declared("OriginDroid Test 0.12")
     assert declared("android.permission.INTERNET")

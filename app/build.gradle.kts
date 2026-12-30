@@ -15,15 +15,15 @@ android {
         manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.15-native"
+        versionCode = 16
+        versionName = "0.16-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // Temporary independent test install. CI uses disposable debug keys.
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".test15"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.15"
+        applicationIdSuffix = ".test16"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.16"
     }
     // The optional download build cannot launch guests or package their tools.
     buildTypes.create("repair") {
@@ -47,6 +47,8 @@ androidComponents.onVariants { variant ->
         }
     } else {
         variant.sources.jniLibs?.addStaticSourceDirectory("build/engine/lib")
+        if (variant.buildType == "debug")
+            variant.sources.assets?.addStaticSourceDirectory("build/probe-assets")
     }
     variant.sources.assets?.addStaticSourceDirectory("build/engine/assets")
 }
@@ -75,7 +77,19 @@ val stageEngine = tasks.register<Sync>("stageEngine") {
         into("assets/licenses")
     }
 }
-tasks.named("preBuild") { dependsOn(stageEngine) }
+val sdkDir = androidComponents.sdkComponents.sdkDirectory
+val probeAssets = layout.buildDirectory.dir("probe-assets")
+val buildArtProbe = tasks.register<Exec>("buildArtProbe") {
+    workingDir(rootProject.projectDir)
+    inputs.files(rootProject.file("guest-probe/OriginProbe.java"),
+        rootProject.file("scripts/build-art-probe.sh"))
+    outputs.file(probeAssets.map { it.file("origin-probe.dex") })
+    doFirst {
+        commandLine("bash", "scripts/build-art-probe.sh", sdkDir.get().asFile.absolutePath,
+            probeAssets.get().asFile.absolutePath)
+    }
+}
+tasks.named("preBuild") { dependsOn(stageEngine, buildArtProbe) }
 
 // JVM tests use the same pinned decoder and JNI entry point as the phone.
 val decoderDir = layout.buildDirectory.dir("host-decoder")

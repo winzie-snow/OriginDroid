@@ -21,7 +21,7 @@ export FIX_DIR="$dir"
 mkdir -p "$dir/runtime/"{bin,lib64/bionic} "$dir/art/"{lib64,bin,javalib} \
     "$dir/modules/system/"{apex,bin,lib64,etc/init/hw} "$dir/modules/etc/vintf"
 python3 - <<'PY'
-import os,random,struct
+import os,random,struct,zipfile
 from pathlib import Path
 base=Path(os.environ["FIX_DIR"])
 header = b'\x7fELF\x02\x01\x01' + bytes(9) + b'\x03\0\xb7\0' + bytes(44)
@@ -57,8 +57,29 @@ record("modules/system/lib64/libtwo.so",["libone.so","libm.so"])
 record("runtime/bin/linker64")
 for name in ("libc","libdl","libm"):
     record("runtime/lib64/bionic/"+name+".so")
-record("art/lib64/libart.so",["libc.so"])
-(base/"art/javalib/core-oj.jar").write_bytes(b"sample")
+record("art/lib64/libart.so",["libc.so","libnativeloader.so"])
+record("art/bin/dalvikvm64",["libnativehelper.so","libc.so"],b"/system/bin/linker64")
+for lib in ("libnativehelper","libopenjdk","libjavacore","libnativeloader"):
+    record("art/lib64/"+lib+".so",["libc.so"])
+record("modules/system/lib64/libartpalette-system.so",["libone.so","libpalette_dep.so"])
+record("modules/system/lib64/libpalette_dep.so",["libc.so"])
+apex=base/"modules/system/apex"
+def jar(parent,name):
+    dest=parent/"javalib"
+    dest.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(dest/(name+".jar"),"w") as z:
+        z.writestr("classes.dex",b"dex\n039\0"+bytes(104))
+for name in ("core-oj","core-libart","okhttp","bouncycastle","apache-xml"):
+    jar(base/"art",name)
+jar(apex/"com.android.i18n","core-icu4j")
+jar(apex/"com.android.conscrypt","conscrypt")
+(apex/"com.android.i18n/lib64").mkdir()
+record("modules/system/apex/com.android.i18n/lib64/libicu_jni.so",["libc.so"])
+(apex/"com.android.i18n/lib64/liboutside.so").symlink_to("/outside")
+(apex/"com.android.i18n/etc/icu").mkdir(parents=True)
+(apex/"com.android.i18n/etc/icu/icudt75l.dat").write_bytes(b"test")
+(apex/"com.android.tzdata/etc/tz").mkdir(parents=True)
+(apex/"com.android.tzdata/etc/tz/tzdata").write_bytes(b"test")
 props = "ro.zygote=zygote64\nro.build.version.sdk=35\n" + "unknown=PRIVATE_FIXTURE\n"*3300
 (base/"modules/system/build.prop").write_text(props)
 (base/"modules/system/etc/init/hw/init.zygote64.rc").write_text(

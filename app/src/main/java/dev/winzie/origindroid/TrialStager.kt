@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package dev.winzie.origindroid
 
+import java.io.DataInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 internal const val LINKER = "/apex/com.android.runtime/bin/linker64"
 internal const val ART_FILE = "/apex/com.android.art/lib64/libart.so"
@@ -19,7 +21,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                            private val progress: (String) -> Unit) {
     private val root = File(work, "rootless/rootfs")
     private val reader = ApexReader(work, true, progress)
-    private var budget = 384L * 1048576
+    private var budget = 768L * 1048576
     private fun output(path: String) = File(root, path.removePrefix("/"))
 
     private fun write(path: String, size: Long, transfer: (FileOutputStream, MessageDigest) -> Unit): String {
@@ -157,5 +159,93 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         }
         layout("libc.so" in visited, "Dynamic Bionic dependency not found")
         report += "Toybox · ARM64 · ${visited.size} libraries · interpreter ${program.interpreter}"
+    }
+
+    private fun writeBytes(path: String, bytes: ByteArray) {
+        write(path, bytes.size.toLong()) { out, digest ->
+            out.write(bytes)
+            digest.update(bytes)
+        }
+    }
+
+    // Read the verified ART payload a second time only on explicit request,
+    // after the file test. No arbitrary extraction or symlink traversal.
+    fun prepareArt(tree: ImageTree, probe: ByteArray) {
+        layout(probe.size in 112..65536 && dexHeader(probe), "Invalid packaged test DEX")
+        val base = if (tree.find("system")?.directory == true) "system/" else ""
+        for (key in listOf("com.android.art", "com.android.i18n", "com.android.conscrypt", "com.android.tzdata")) {
+            progress("Preparing $key…")
+            module(tree, base, key) { image, prefix ->
+                val dir = "/apex/$key"
+                fun stage(name: String) = copy(image, prefix + name, "$dir/$name")
+                fun selected(folder: String, pattern: Regex) {
+                    val parent = image.find(prefix + folder)?.takeIf { it.directory } ?: return
+                    val names = image.children(parent).keys.filter { pattern.matches(it) }
+                    layout(names.size <= 128, "Too many files in $key/$folder")
+                    for (name in names) {
+                        val relative = "$folder/$name"
+                        if ("$dir/$relative" == ART_FILE || image.find(prefix + relative)?.regular != true) continue
+                        stage(relative)
+                    }
+                }
+                for (jar in ArtTrial.jars.filter { it.startsWith("$dir/") }) {
+                    stage(jar.removePrefix("$dir/"))
+                    checkJar(output(jar))
+                }
+                if (key == "com.android.art") stage("bin/dalvikvm64")
+                if (key != "com.android.tzdata") selected("lib64", TrialElf.libraryName)
+                if (key == "com.android.i18n" || key == "com.android.tzdata") {
+                    selected("etc/icu", Regex("""icu[A-Za-z0-9_+-]{1,40}\.dat"""))
+                    if (image.find(prefix + "etc/tz/tzdata")?.regular == true) stage("etc/tz/tzdata")
+                }
+            }
+        }
+        report += "Boot class path · ${ArtTrial.jars.size} core JARs with DEX headers"
+        val launcher = TrialElf.read(output(DALVIK))
+        layout(launcher.entry && launcher.interpreter in setOf(INTERP, LINKER),
+            "dalvikvm64 needs an unsupported ELF interpreter")
+        // Include runtime dlopen targets as well as ELF DT_NEEDED edges.
+        val pending = ArrayDeque(launcher.needed)
+        pending.addAll(listOf("libart.so", "libartpalette-system.so", "libicu_jni.so",
+            "libjavacore.so", "libopenjdk.so", "libnativehelper.so", "libnativeloader.so"))
+        val seen = linkedSetOf<String>()
+        while (pending.isNotEmpty()) {
+            val name = pending.removeFirst()
+            if (!seen.add(name)) continue
+            layout(seen.size <= 128 && TrialElf.libraryName.matches(name), "Invalid ART dependency")
+            val file = ArtTrial.libraryDirs.asSequence().map { output("$it/$name") }.firstOrNull { it.isFile }
+                ?: run {
+                    val path = "/system/lib64/$name"
+                    copy(tree, base + "lib64/$name", path)
+                    output(path)
+                }
+            pending.addAll(TrialElf.read(file).needed)
+        }
+        layout("libc.so" in seen, "No Bionic dependency for ART")
+        // libnativeloader preloads every public library listed here. This
+        // isolated test advertises only its three verified Bionic libraries.
+        writeBytes("/system/etc/public.libraries.txt", "libc.so\nlibm.so\nlibdl.so\n".toByteArray())
+        writeBytes(PROBE_PATH, probe)
+        for (path in listOf("/data/dalvik-cache/arm64", "/data/misc/apexdata/com.android.art/dalvik-cache/arm64",
+            "/proc/self", "/dev/socket", "/system/framework")) {
+            val dst = output(path)
+            layout(dst.isDirectory || dst.mkdirs(), "Cannot create private ART directory")
+        }
+        report += "dalvikvm64 · ARM64 · ${seen.size} libraries checked · read-only test DEX"
+    }
+
+    private fun dexHeader(bytes: ByteArray): Boolean =
+        bytes.size >= 8 && bytes[0] == 100.toByte() && bytes[1] == 101.toByte() &&
+            bytes[2] == 120.toByte() && bytes[3] == 10.toByte() && bytes[7] == 0.toByte() &&
+            (4..6).all { bytes[it].toInt() in 48..57 }
+
+    private fun checkJar(jar: File) {
+        ZipFile(jar).use { zip ->
+            val dex = zip.getEntry("classes.dex")?.takeIf { it.size in 112..(128L shl 20) }
+                ?: throw LayoutError("${jar.name} · missing or unsupported classes.dex")
+            val header = ByteArray(8)
+            DataInputStream(zip.getInputStream(dex)).use { it.readFully(header) }
+            layout(dexHeader(header), "${jar.name} · unsupported DEX header")
+        }
     }
 }

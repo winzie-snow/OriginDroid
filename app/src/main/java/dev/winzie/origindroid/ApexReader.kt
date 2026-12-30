@@ -38,7 +38,7 @@ private class GuestInput(private val tree: ImageTree, private val file: DiskNode
     }
 }
 
-/** Stage only the two core modules, never arbitrary ZIP paths. The buffers
+/** Stage only allowlisted runtime modules, never arbitrary ZIP paths. The buffers
  * are anonymous files owned by this operation. No mounts or execution. */
 internal class ApexReader(private val scratch: File, private val verified: Boolean,
                           private val progress: (String) -> Unit) {
@@ -125,7 +125,8 @@ internal class ApexReader(private val scratch: File, private val verified: Boole
     // inspector and the native trial use exactly the same checked staging path.
     fun <T> withModule(tree: ImageTree, file: DiskNode, module: String, capex: Boolean,
                        read: (ImageTree, Long) -> T): T {
-        layout(module in setOf("com.android.art", "com.android.runtime") &&
+        layout(module in setOf("com.android.art", "com.android.runtime", "com.android.i18n",
+            "com.android.conscrypt", "com.android.tzdata") &&
             file.regular && file.size in 256..LIMIT, "Unsupported module file")
         fun payload(input: InputStream, expected: Long?): T = temporary { image ->
             val version = stage(input, "apex_payload.img", module, image)

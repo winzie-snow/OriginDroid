@@ -25,6 +25,13 @@ internal class TrialResult(val exit: Int, val text: String) {
         val library = Regex("""\blib[A-Za-z0-9_+.-]{1,100}\.so\b""").findAll(text)
             .map { it.value }.distinct().take(3).joinToString(", ")
         val detail = when {
+            "Unable to find class" in text || "ClassNotFoundException" in text -> "probe class unavailable"
+            "NoClassDefFoundError" in text -> "missing Java class"
+            "UnsatisfiedLinkError" in text -> "Java native library error"
+            "Failed to initialize JNI invocation" in text -> "JNI invocation failed"
+            "Failed to initialize runtime" in text -> "ART initialization failed"
+            "Unrecognized option" in text || "Unknown option" in text -> "unsupported ART option"
+            "Exception in thread" in text -> "uncaught Java exception"
             "cannot locate symbol" in text -> "unresolved symbol"
             "not found" in text -> "file or library not found"
             "Permission denied" in text -> "permission denied"
@@ -93,26 +100,27 @@ internal object Arm64Trial {
         }
     }
 
-    private fun invoke(tool: File, work: File, guest: TrialRoot, step: TrialStep,
-                       progress: (String) -> Unit): TrialResult {
-        val status = "Running ${step.label}…"
+    private fun invoke(work: File, process: ProcessBuilder, label: String, progress: (String) -> Unit,
+                       log: TrialLog? = null, seconds: Long = 20): TrialResult {
+        val status = "Running $label…"
         progress(status)
         val out = File.createTempFile("stdout-", ".tmp", work)
         val err = File.createTempFile("stderr-", ".tmp", work)
         val child = try {
-            command(tool, guest, step).redirectOutput(out).redirectError(err).start()
+            process.redirectOutput(out).redirectError(err).start()
         } catch (_: IOException) {
-            throw LayoutError("${step.label} · unable to start the packaged loader")
+            throw LayoutError("$label · unable to start the packaged loader")
         }
         try {
             child.outputStream.close()
             val start = System.nanoTime()
-            while (!child.waitFor(100, TimeUnit.MILLISECONDS)) {
+            while (!child.waitFor(50, TimeUnit.MILLISECONDS)) {
                 progress(status)
-                layout(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(20), "${step.label} timed out")
-                layout(out.length() + err.length() <= OUTPUT_LIMIT, "${step.label} output limit")
+                log?.drain()
+                layout(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(seconds), "$label timed out")
+                layout(out.length() + err.length() <= OUTPUT_LIMIT, "$label output limit")
             }
-            layout(out.length() + err.length() <= OUTPUT_LIMIT, "${step.label} output limit")
+            layout(out.length() + err.length() <= OUTPUT_LIMIT, "$label output limit")
             val exit = child.exitValue()
             return TrialResult(exit, if (exit == 0) out.readText() else err.readText() + "\n" + out.readText())
         } finally {
@@ -120,8 +128,27 @@ internal object Arm64Trial {
                 child.destroyForcibly()
                 child.waitFor(2, TimeUnit.SECONDS)
             }
+            log?.drain()
             out.delete()
             err.delete()
+        }
+    }
+
+    private fun runArt(tool: File, guest: TrialRoot, work: File, report: MutableList<String>,
+                       progress: (String) -> Unit) {
+        val nonce = ArtTrial.challenge()
+        TrialLog.open(guest.root).use { log ->
+            try {
+                ArtTrial.assess(nonce, report) { step ->
+                    log?.reset()
+                    invoke(work, ArtTrial.command(tool, guest, step, nonce), step.label, progress,
+                        log, if (step == ArtStep.JAVA) 90 else 20)
+                }
+            } catch (error: LayoutError) {
+                val hint = log?.hint
+                if (hint != null) report += "Guest diagnostic · $hint"
+                throw error
+            }
         }
     }
 
@@ -145,21 +172,31 @@ internal object Arm64Trial {
 
     @Synchronized
     internal fun <T> inWorkspace(base: File, block: (File) -> T): T {
-        val work = File(base, "od-arm64-trial")
+        // Keep the private log socket within sockaddr_un.sun_path on Android.
+        val work = File(base, "od16")
         clear(work)
         layout(work.mkdir(), "Cannot create private trial space")
         return try { block(work) } finally { clear(work) }
     }
 
     fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
-            progress: (String) -> Unit): List<String> {
-        val report = mutableListOf("OriginDroid 0.15 · Android 15 ARM64 file test")
+            progress: (String) -> Unit, probe: ByteArray? = null): List<String> {
+        val kind = if (probe == null) "file" else "ART"
+        val report = mutableListOf("OriginDroid 0.16 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
             inWorkspace(base) { work ->
-                val guest = TrialImages.prepare(source, file, work, report, progress)
-                assess(guest, report) { step -> invoke(tool, work, guest, step, progress) }
+                TrialImages.withSystem(source, file, work, report, progress) { tree ->
+                    val stager = TrialStager(work, report, progress)
+                    val guest = stager.prepare(tree)
+                    assess(guest, report) { step -> invoke(work, command(tool, guest, step), step.label, progress) }
+                    if (probe != null) {
+                        report += "Preparing standalone ART"
+                        stager.prepareArt(tree, probe)
+                        runArt(tool, guest, work, report, progress)
+                    }
+                }
             }
             report += "Temporary test files removed"
         } catch (cancel: CancellationException) {
