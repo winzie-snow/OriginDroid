@@ -19,6 +19,7 @@ mke2fs -q -t ext4 -b 4096 -d "$src" -F "$dir/system.ext4" 8192
 # The generated header bytes are data for the inspector, never executable.
 export FIX_DIR="$dir"
 mkdir -p "$dir/runtime/"{bin,lib64/bionic} "$dir/art/"{lib64,bin,javalib} \
+    "$dir/stats/"{lib64,bin} \
     "$dir/modules/system/"{apex,bin,lib64,etc/init/hw} "$dir/modules/etc/vintf"
 python3 - <<'PY'
 import os,random,struct,zipfile
@@ -57,7 +58,14 @@ record("modules/system/lib64/libtwo.so",["libone.so","libm.so"])
 record("runtime/bin/linker64")
 for name in ("libc","libdl","libm"):
     record("runtime/lib64/bionic/"+name+".so")
-record("art/lib64/libart.so",["libc.so","libnativeloader.so"])
+record("art/lib64/libart.so",["libc.so","libnativeloader.so","libstatspull.so"])
+# The stats dependency is deliberately absent from system/lib64. The
+# generated library reaches a second module file and then a system file.
+record("stats/lib64/libstatspull.so",["libstatssocket.so","libc.so"])
+record("stats/lib64/libstatssocket.so",["libstats_testdep.so","libstatspull.so"])
+record("stats/lib64/libunrelated.so")
+record("stats/bin/statsd")
+record("modules/system/lib64/libstats_testdep.so",["libc.so"])
 record("art/bin/dalvikvm64",["libnativehelper.so","libc.so"],b"/system/bin/linker64")
 for lib in ("libnativehelper","libopenjdk","libjavacore","libnativeloader"):
     record("art/lib64/"+lib+".so",["libc.so"])
@@ -93,6 +101,7 @@ PY
 ln -s /system/bin/init "$dir/modules/init"
 ln -s /apex/com.android.runtime/bin/linker64 "$dir/modules/system/bin/linker64"
 mkfs.erofs -zlz4 "$dir/runtime.img" "$dir/runtime"
+mkfs.erofs -zlz4 "$dir/os.statsd.img" "$dir/stats"
 mke2fs -q -t ext4 -b 4096 -d "$dir/art" -F "$dir/art.img" 4096
 python3 - <<'PY'
 from pathlib import Path
@@ -105,11 +114,13 @@ def package(name,entry,payload,codec=zipfile.ZIP_STORED,version=7):
             z.writestr("apex_manifest.pb",bytes([10,len(name)])+name.encode()+bytes([16,version]))
             z.writestr(entry, payload,compress_type=codec)
         return b.getvalue()
-for module in ("art","runtime"):
+for module in ("art","runtime","os.statsd"):
     name="com.android."+module
     body=(base/(module+".img")).read_bytes()
     data=package(name,"apex_payload.img",body)
     (apex/(name+".apex")).write_bytes(data)
+    if module=="os.statsd":
+        (base/"stats.capex").write_bytes(package(name,"original_apex",data,zipfile.ZIP_DEFLATED))
     if module=="art":
         for v in (7,8):
             (apex/("compressed%d.capex"%v)).write_bytes(package(name,"original_apex",data,zipfile.ZIP_DEFLATED,v))
@@ -122,3 +133,27 @@ mkfs.erofs -zlz4 "$dir/modules.erofs" "$dir/modules"
 mkfs.erofs -zlz4hc -C16384 "$dir/large.erofs" "$dir/modules"
 mkfs.erofs -Elegacy-compress -zlz4 "$dir/legacy.erofs" "$dir/modules"
 mke2fs -q -t ext4 -b 4096 -d "$dir/modules" -F "$dir/modules.ext4" 16384
+
+# Keep the original fixtures intact. Use only generated test files.
+for variant in system alias missing ambiguous wrong-name symlink wrong-abi; do
+    trial="$dir/case-$variant"
+    cp -a "$dir/modules" "$trial"
+    apex="$trial/system/apex"
+    module="$apex/com.android.os.statsd"
+    mv "$module.apex" "$dir/unused-$variant.apex"
+    case "$variant" in
+        system) cp "$dir/stats/lib64/"libstats*.so "$trial/system/lib64/" ;;
+        alias) cp "$dir/stats.capex" "$apex/com.google.android.os.statsd.capex"
+               ln -s /apex/com.android.os.statsd/lib64/libstatspull.so "$trial/system/lib64/libstatspull.so" ;;
+        missing) : ;;
+        ambiguous) cp "$dir/stats.capex" "$module.capex"
+                   cp "$dir/unused-$variant.apex" "$module.apex" ;;
+        wrong-name) cp "$apex/com.android.runtime.apex" "$module.apex" ;;
+        symlink) cp -a "$dir/stats" "$module"
+                 mv "$module/lib64/libstatspull.so" "$module/lib64/elsewhere.so"
+                 ln -s /outside/private "$module/lib64/libstatspull.so" ;;
+        wrong-abi) cp -a "$dir/stats" "$module"
+                   printf '\076' | dd of="$module/lib64/libstatspull.so" bs=1 seek=18 conv=notrunc status=none ;;
+    esac
+    mkfs.erofs -zlz4 "$dir/stats-$variant.erofs" "$trial"
+done

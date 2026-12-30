@@ -66,6 +66,7 @@ class ArtTrialTest {
             assertEquals(ArtTrial.jars.joinToString(":"), builder.environment()["BOOTCLASSPATH"])
             assertEquals(7, ArtTrial.jars.distinct().size)
             assertEquals(ArtTrial.libraryDirs.joinToString(":"), builder.environment()["LD_LIBRARY_PATH"])
+            assertEquals("/apex/com.android.os.statsd/lib64", ArtTrial.libraryDirs.last())
             when (step) {
                 ArtStep.LIST -> assertEquals(listOf(LINKER, "--list", DALVIK), args.drop(7))
                 ArtStep.VERSION -> assertEquals(listOf(DALVIK, "-XXlib:$ART_FILE", "-showversion"), args.drop(7))
@@ -90,12 +91,25 @@ class ArtTrialTest {
             Arm64Trial.inWorkspace(base) { work ->
                 File(requireNotNull(dir), "modules.$format").inputStream().use { input ->
                     val tree = ImageTree.open(RawImage(input.channel, true), true)
-                    val stager = TrialStager(work, mutableListOf()) {}
+                    val report = mutableListOf<String>()
+                    val stager = TrialStager(work, report) {}
                     val guest = stager.prepare(tree)
                     val root = guest.root
                     assertFalse(File(root, DALVIK).exists())
+                    assertFalse(File(root, STATS_LIB64).exists())
                     assertThrows(LayoutError::class.java) { stager.prepareArt(tree, ByteArray(112)) }
                     stager.prepareArt(tree, dex)
+                    assertEquals(1, report.count { it.startsWith("$STATS_APEX · version") })
+                    assertTrue("libart.so → $STATS_LIB64/libstatspull.so · ARM64 ELF" in report)
+                    assertTrue("libstatspull.so → $STATS_LIB64/libstatssocket.so · ARM64 ELF" in report)
+                    for (name in ArtTrial.statsLibraries) {
+                        assertArrayEquals(File(dir, "stats/lib64/$name").readBytes(),
+                            File(root, "$STATS_LIB64/$name").readBytes())
+                        assertFalse(File(root, "system/lib64/$name").exists())
+                    }
+                    assertTrue(File(root, "system/lib64/libstats_testdep.so").isFile)
+                    assertFalse(File(root, "$STATS_LIB64/libunrelated.so").exists())
+                    assertFalse(File(root, "/apex/$STATS_APEX/bin/statsd").exists())
                     assertArrayEquals(dex, File(root, PROBE_PATH).readBytes())
                     for (path in ArtTrial.jars + listOf(DALVIK, "/system/lib64/libpalette_dep.so",
                         "/apex/com.android.i18n/lib64/libicu_jni.so", "/apex/com.android.i18n/etc/icu/icudt75l.dat",
@@ -108,6 +122,51 @@ class ArtTrialTest {
                 }
             }
             assertTrue(base.listFiles()!!.isEmpty())
+        }
+    }
+
+    private fun statsCase(name: String, check: (TrialStager, ImageTree, File, List<String>) -> Unit) {
+        val dir = System.getenv("ORIGIN_FS_FIXTURES")
+        assumeTrue(!dir.isNullOrBlank())
+        val base = folder.newFolder()
+        Arm64Trial.inWorkspace(base) { work ->
+            File(requireNotNull(dir), "stats-$name.erofs").inputStream().use { input ->
+                val tree = ImageTree.open(RawImage(input.channel, true), true)
+                val report = mutableListOf<String>()
+                val stager = TrialStager(work, report) {}
+                val guest = stager.prepare(tree)
+                check(stager, tree, guest.root, report)
+            }
+        }
+        assertTrue(base.listFiles()!!.isEmpty())
+    }
+
+    @Test fun regularSystemCopiesNeedNoStatsModule() = statsCase("system") { stager, tree, root, report ->
+        stager.prepareArt(tree, dex)
+        assertFalse(File(root, STATS_LIB64).exists())
+        assertTrue("libart.so → /system/lib64/libstatspull.so · ARM64 ELF" in report)
+        assertTrue(File(root, "system/lib64/libstatssocket.so").isFile)
+    }
+
+    @Test fun capexAliasRequiresCanonicalManifestAndNeverFollowsSystemLink() =
+        statsCase("alias") { stager, tree, root, report ->
+            stager.prepareArt(tree, dex)
+            assertTrue(report.any { it.startsWith("$STATS_APEX · version 7") })
+            assertTrue(File(root, "$STATS_LIB64/libstatspull.so").isFile)
+            assertFalse(File(root, "system/lib64/libstatspull.so").exists())
+        }
+
+    @Test fun statsFailuresIdentifyRequesterWithoutFollowingLinksOrSubstitutingFiles() {
+        for ((name, reason) in mapOf("missing" to "$STATS_APEX missing", "ambiguous" to "multiple packages",
+            "wrong-name" to "Unexpected APEX name", "symlink" to "missing regular guest file",
+            "wrong-abi" to "Expected an ARM64")) {
+            statsCase(name) { stager, tree, root, report ->
+                val failure = assertThrows(LayoutError::class.java) { stager.prepareArt(tree, dex) }
+                assertTrue("$name · ${failure.message}", reason in failure.message.orEmpty())
+                assertTrue(report.any { it.startsWith("libart.so needs libstatspull.so") })
+                assertFalse(report.any { "/outside/" in it })
+                assertFalse(File(root, PROBE_PATH).exists())
+            }
         }
     }
 

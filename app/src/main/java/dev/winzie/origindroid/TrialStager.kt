@@ -68,10 +68,17 @@ internal class TrialStager(private val work: File, private val report: MutableLi
 
     private fun module(tree: ImageTree, base: String, key: String, read: (ImageTree, String) -> Unit) {
         val path = "${base}apex/$key"
-        val candidates = listOf(path, "$path.apex", "$path.capex").mapNotNull { name ->
+        val paths = mutableListOf(path, "$path.apex", "$path.capex")
+        if (key == STATS_APEX) {
+            // A packaging alias never changes the required APEX manifest identity.
+            paths += "${base}apex/com.google.android.os.statsd.apex"
+            paths += "${base}apex/com.google.android.os.statsd.capex"
+        }
+        val candidates = paths.mapNotNull { name ->
             tree.find(name)?.let { name to it }
         }
-        layout(candidates.size == 1, "$key missing or ambiguous")
+        layout(candidates.isNotEmpty(), "$key missing in system/apex")
+        layout(candidates.size == 1, "$key has multiple packages")
         val (name, node) = candidates.single()
         if (name == path && node.directory) {
             report += "$key · directory"
@@ -204,24 +211,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         val launcher = TrialElf.read(output(DALVIK))
         layout(launcher.entry && launcher.interpreter in setOf(INTERP, LINKER),
             "dalvikvm64 needs an unsupported ELF interpreter")
-        // Include runtime dlopen targets as well as ELF DT_NEEDED edges.
-        val pending = ArrayDeque(launcher.needed)
-        pending.addAll(listOf("libart.so", "libartpalette-system.so", "libicu_jni.so",
-            "libjavacore.so", "libopenjdk.so", "libnativehelper.so", "libnativeloader.so"))
-        val seen = linkedSetOf<String>()
-        while (pending.isNotEmpty()) {
-            val name = pending.removeFirst()
-            if (!seen.add(name)) continue
-            layout(seen.size <= 128 && TrialElf.libraryName.matches(name), "Invalid ART dependency")
-            val file = ArtTrial.libraryDirs.asSequence().map { output("$it/$name") }.firstOrNull { it.isFile }
-                ?: run {
-                    val path = "/system/lib64/$name"
-                    copy(tree, base + "lib64/$name", path)
-                    output(path)
-                }
-            pending.addAll(TrialElf.read(file).needed)
-        }
-        layout("libc.so" in seen, "No Bionic dependency for ART")
+        val checked = resolveArtLibraries(tree, base, launcher)
         // libnativeloader preloads every public library listed here. This
         // isolated test advertises only its three verified Bionic libraries.
         writeBytes("/system/etc/public.libraries.txt", "libc.so\nlibm.so\nlibdl.so\n".toByteArray())
@@ -231,7 +221,66 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             val dst = output(path)
             layout(dst.isDirectory || dst.mkdirs(), "Cannot create private ART directory")
         }
-        report += "dalvikvm64 · ARM64 · ${seen.size} libraries checked · read-only test DEX"
+        report += "dalvikvm64 · ARM64 · $checked libraries checked · read-only test DEX"
+    }
+
+    // The statsd executable and its init files have no role in the ART test.
+    // Look up these two shared objects only if a verified ELF requests one.
+    private fun stageStats(tree: ImageTree, base: String) {
+        module(tree, base, STATS_APEX) { image, prefix ->
+            for (lib in ArtTrial.statsLibraries) {
+                val src = "${prefix}lib64/$lib"
+                if (tree.find("${base}lib64/$lib")?.regular == true ||
+                    image.find(src)?.regular != true) continue
+                copy(image, src, "$STATS_LIB64/$lib")
+            }
+        }
+    }
+
+    private fun resolveArtLibraries(tree: ImageTree, base: String, launcher: TrialElf): Int {
+        val pending = ArrayDeque<Pair<String, String>>()
+        fun enqueue(parent: String, names: Collection<String>) {
+            for (name in names) pending.addLast(parent to name)
+        }
+        enqueue("dalvikvm64", launcher.needed)
+        // Dynamic entry points are explicit roots, not presumed DT_NEEDED edges.
+        enqueue("ART setup", listOf("libart.so", "libartpalette-system.so", "libicu_jni.so",
+            "libjavacore.so", "libopenjdk.so", "libnativehelper.so", "libnativeloader.so"))
+        val seen = mutableSetOf<String>()
+        var statsChecked = false
+        while (pending.isNotEmpty()) {
+            val (parent, name) = pending.removeFirst()
+            if (!seen.add(name)) continue
+            layout(seen.size <= 128 && TrialElf.libraryName.matches(name), "Invalid ART dependency")
+            val stats = name in ArtTrial.statsLibraries
+            val location = ArtTrial.libraryDirs.firstOrNull { output("$it/$name").isFile }
+            val system = "${base}lib64/$name"
+            val path = when {
+                location != null -> "$location/$name"
+                tree.find(system)?.regular == true -> "/system/lib64/$name".also { copy(tree, system, it) }
+                stats -> {
+                    if (!statsChecked) {
+                        val state = if (tree.find(system)?.symlink == true) "symlink" else "no regular file"
+                        report += "$parent needs $name · /system/lib64 has $state"
+                        stageStats(tree, base)
+                        statsChecked = true
+                    }
+                    "$STATS_LIB64/$name"
+                }
+                else -> throw LayoutError("$parent needs $name · no regular file in the staged modules or /system/lib64")
+            }
+            val file = output(path)
+            layout(file.isFile, "$parent needs $name · missing regular guest file $path")
+            val elf = try {
+                TrialElf.read(file)
+            } catch (error: LayoutError) {
+                throw LayoutError("$parent needs $name · ${error.message}")
+            }
+            if (stats) report += "$parent → $path · ARM64 ELF"
+            enqueue(name, elf.needed)
+        }
+        layout("libc.so" in seen, "No Bionic dependency for ART")
+        return seen.size
     }
 
     private fun dexHeader(bytes: ByteArray): Boolean =

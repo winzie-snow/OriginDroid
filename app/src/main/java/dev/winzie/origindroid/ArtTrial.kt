@@ -6,6 +6,8 @@ import java.security.SecureRandom
 
 internal const val DALVIK = "/apex/com.android.art/bin/dalvikvm64"
 internal const val PROBE_PATH = "/data/local/tmp/origin-probe.dex"
+internal const val STATS_APEX = "com.android.os.statsd"
+internal const val STATS_LIB64 = "/apex/$STATS_APEX/lib64"
 internal enum class ArtStep(val label: String) {
     LIST("dalvikvm64 dependencies"), VERSION("ART -showversion"), JAVA("Java thread test")
 }
@@ -19,7 +21,8 @@ internal object ArtTrial {
         listOf("/apex/com.android.i18n/javalib/core-icu4j.jar",
             "/apex/com.android.conscrypt/javalib/conscrypt.jar")
     val libraryDirs = listOf(BIONIC, "/apex/com.android.art/lib64", "/apex/com.android.i18n/lib64",
-        "/system/lib64", "/apex/com.android.conscrypt/lib64")
+        "/system/lib64", "/apex/com.android.conscrypt/lib64", STATS_LIB64)
+    val statsLibraries = setOf("libstatspull.so", "libstatssocket.so")
     private val classPath = jars.joinToString(":")
     private val valid = Regex("[a-f0-9]{32}")
     fun challenge(): String = ByteArray(16).also { SecureRandom().nextBytes(it) }.trialHex()

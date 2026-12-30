@@ -173,7 +173,7 @@ internal object Arm64Trial {
     @Synchronized
     internal fun <T> inWorkspace(base: File, block: (File) -> T): T {
         // Keep the private log socket within sockaddr_un.sun_path on Android.
-        val work = File(base, "od16")
+        val work = File(base, "od17")
         clear(work)
         layout(work.mkdir(), "Cannot create private trial space")
         return try { block(work) } finally { clear(work) }
@@ -182,7 +182,7 @@ internal object Arm64Trial {
     fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
             progress: (String) -> Unit, probe: ByteArray? = null): List<String> {
         val kind = if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.16 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.17 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
