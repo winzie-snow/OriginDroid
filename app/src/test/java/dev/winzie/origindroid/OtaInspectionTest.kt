@@ -6,6 +6,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -122,6 +123,41 @@ class OtaInspectionTest {
         val malformed = archive("payload.bin" to payload(), "$meta.pb" to byteArrayOf(0))
         assertTrue(malformed.details.any { it.contains("Couldn’t read") })
         assertTrue("Partitions (5)" in malformed.details.joinToString())
+    }
+
+    @Test fun onlyTheManifestInsideTheReferencePassCanSupplyTargetHashes() = onDisk { file ->
+        val body = payload()
+        ZipOutputStream(file.outputStream()).use { zip ->
+            // Start the payload header just before the 256 KiB buffer boundary.
+            for ((name, bytes) in listOf("pad" to ByteArray(262056), "payload.bin" to body, meta to text)) {
+                val entry = ZipEntry(name)
+                entry.method = ZipEntry.STORED
+                entry.size = bytes.size.toLong()
+                entry.crc = CRC32().apply { update(bytes) }.value
+                zip.putNextEntry(entry)
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        val evidence = requireNotNull(file.preview()).evidence
+        val proof = requireNotNull(evidence.manifestProof)
+        val start = requireNotNull(evidence.payload).start
+        assertTrue(start < 262144 && start + proof.length > 262144)
+        assertEquals(body.size, proof.length)
+        val sha = MessageDigest.getInstance("SHA-256")
+        assertArrayEquals(sha.digest(body), proof.digest)
+        val expected = sha.digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+        file.inputStream().use { input ->
+            fun check(value: ManifestProof) =
+                Inventory.checkReference(input.channel, file.length(), expected, start, value) {}
+            check(proof)
+            val changed = ManifestProof(proof.length, sha.digest(body + 1.toByte()))
+            assertThrows(LayoutError::class.java) { check(changed) }
+            assertThrows(LayoutError::class.java) {
+                Inventory.checkReference(input.channel, file.length(), "bad", start, proof) {}
+            }
+            assertEquals(0L, input.channel.position())
+        }
     }
 
     // Sparse file, a few occupied disk blocks. The stored payload's CRC intentionally

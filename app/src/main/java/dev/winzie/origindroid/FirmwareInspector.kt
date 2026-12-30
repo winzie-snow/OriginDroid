@@ -12,6 +12,7 @@ internal data class OtaLayout(
     val firstBlob: Long, val blobBytes: Long, val partitions: List<ImagePlan>
 )
 internal data class StoredPayload(val start: Long, val length: Long, val crc: Long)
+internal class ManifestProof(val length: Int, val digest: ByteArray)
 class OtaEvidence {
     internal var build: String? = null
     internal var vendorMismatch: VendorMismatch? = null
@@ -19,6 +20,7 @@ class OtaEvidence {
     internal var verified = 0
     internal var layout: OtaLayout? = null
     internal var payload: StoredPayload? = null
+    internal var manifestProof: ManifestProof? = null
 }
 
 data class Inspection(val format: String, val recognised: Boolean, val details: List<String> = emptyList(),

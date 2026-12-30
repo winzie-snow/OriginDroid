@@ -4,6 +4,7 @@ package dev.winzie.origindroid
 import java.io.DataInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 
 internal const val MAX_MANIFEST = 32 * 1024 * 1024
 
@@ -111,7 +112,9 @@ internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<Str
                             location: OtaFile? = null, progress: ((String) -> Unit)? = null): Inspection {
     val input = DataInputStream(source)
     val format = if (zip) "ZIP package" else "Android OTA payload v2"
-    if (length < 24 || input.readInt() != 0x43724155 || input.readLong() != 2L)
+    val header = ByteBuffer.allocate(24)
+    if (length >= 24) input.readFully(header.array())
+    if (length < 24 || header.int != 0x43724155 || header.long != 2L)
         return Inspection("Unrecognised payload", false, listOf("No standard Android OTA v2 header."))
     var canVerify = false
     val evidence = OtaEvidence()
@@ -144,14 +147,19 @@ internal fun inspectPayload(source: InputStream, length: Long, metadata: Map<Str
         metadata["ota-type"]?.let { add("OTA type • $it") }
         val base = "pre-build" in metadata || "pre-build-incremental" in metadata
         if (base) add("Package specifies a previous build.")
-        val size = input.readLong()
-        val signature = input.readInt().toLong() and 0xffffffffL
+        val size = header.long
+        val signature = header.int.toLong() and 0xffffffffL
         when {
             size > MAX_MANIFEST -> add("Manifest exceeds the 32 MiB preview limit. Partitions unknown.")
             size <= 0 || size > length - 24 - signature -> add("Incomplete payload header. Partitions unknown.")
             else -> try {
                 val data = ByteArray(size.toInt())
                 input.readFully(data)
+                if (isX100 && zip && location != null && progress == null) {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    digest.update(header.array())
+                    evidence.manifestProof = ManifestProof(24 + data.size, digest.digest(data))
+                }
                 val payload = Payload(evidence)
                 payload.read(data)
                 val start = 24L + size + signature

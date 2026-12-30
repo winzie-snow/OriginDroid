@@ -35,29 +35,51 @@ internal object Inventory {
     private val targets = listOf("system", "system_ext", "product", "vendor", "odm")
     private const val FOOTER = "Temporary offline checks only. APEX signatures and boot compatibility are unverified. Nothing executed."
 
+    // Bind the parsed image hashes to the same bytes as the full ZIP digest.
+    // A document provider may have changed the file between positional reads.
+    internal fun checkReference(file: FileChannel, size: Long, expected: String, start: Long,
+                                proof: ManifestProof, progress: (String) -> Unit) {
+        layout(size == file.size() && proof.length in 25..(MAX_MANIFEST + 24) &&
+            start in 0..size - proof.length, "Invalid manifest range")
+        val hash = MessageDigest.getInstance("SHA-256")
+        val manifest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteBuffer.allocateDirect(256 * 1024)
+        var pos = 0L
+        while (pos < size) {
+            progress("Checking repaired ZIP · ${pos * 100 / size}%")
+            buf.clear()
+            val n = file.read(buf, pos)
+            layout(n > 0 && n <= size - pos, "Incomplete ZIP read")
+            buf.flip()
+            val from = maxOf(start, pos)
+            val to = minOf(start + proof.length, pos + n)
+            if (from < to) {
+                val slice = buf.duplicate()
+                slice.position((from - pos).toInt())
+                slice.limit((to - pos).toInt())
+                manifest.update(slice)
+            }
+            hash.update(buf)
+            pos += n
+        }
+        val hex = hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        layout(file.size() == size && hex == expected,
+            "ZIP differs from the reference. Choose the repaired copy in Downloads/OriginDroid.")
+        layout(MessageDigest.isEqual(manifest.digest(), proof.digest),
+            "Manifest changed during the check. Select a stable local copy.")
+    }
+
     fun inspect(file: FileChannel, scratch: File, progress: (String) -> Unit): List<String> {
         return try {
             if (file.size() >= 4 && RawImage(file).read(0, 4).le32(0) == 0x04034b50L) {
                 layout(file.size() == X100Package.SIZE, "Choose the repaired X100 ZIP from Downloads/OriginDroid.")
-                val hash = MessageDigest.getInstance("SHA-256")
-                val buf = ByteBuffer.allocateDirect(256 * 1024)
-                var pos = 0L
-                while (pos < X100Package.SIZE) {
-                    progress("Checking repaired ZIP · ${pos * 100 / X100Package.SIZE}%")
-                    buf.clear()
-                    val n = file.read(buf, pos)
-                    layout(n > 0, "Incomplete ZIP read")
-                    pos += n
-                    buf.flip()
-                    hash.update(buf)
-                }
-                val hex = hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-                layout(pos == X100Package.SIZE && hex == X100Package.SHA256,
-                    "ZIP differs from the reference. Choose the repaired copy in Downloads/OriginDroid.")
-                val e = inspectSeekable(file)?.evidence
-                layout(e?.build == X100Package.BUILD && e.layout != null, "X100 manifest unavailable")
+                val e = inspectSeekable(file)?.evidence ?: throw LayoutError("X100 manifest unavailable")
+                layout(e.build == X100Package.BUILD && e.layout != null, "X100 manifest unavailable")
+                val payload = e.payload ?: throw LayoutError("Expected a stored X100 payload")
+                val proof = e.manifestProof ?: throw LayoutError("Missing X100 manifest digest")
+                checkReference(file, X100Package.SIZE, X100Package.SHA256, payload.start, proof, progress)
                 listOf("PD2309 · Android 15 · ZIP matches reference") +
-                    fromPayload(file, requireNotNull(e?.layout), scratch, progress) + FOOTER
+                    fromPayload(file, requireNotNull(e.layout), scratch, progress) + FOOTER
             } else {
                 progress("Reading system image…")
                 val raw = RawImage(file, moduleScan = true) { progress("Reading system image…") }
