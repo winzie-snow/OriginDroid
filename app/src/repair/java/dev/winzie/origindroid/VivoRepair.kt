@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package dev.winzie.origindroid
 
-import java.io.File
+import android.net.Network
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -39,22 +39,11 @@ internal object VivoRepair {
     const val MIB = 1048576L
     private const val CHUNK = 256 * 1024
 
-    fun download(offer: Offer, cache: File, progress: (String) -> Unit) {
-        offer.requireDownloadable()
-        cache.outputStream().use { sink ->
-            for ((index, mismatch) in offer.failed.withIndex()) {
-                val chunk = mismatch.chunk
-                val stage = "Downloading ${index + 1} of ${offer.failed.size} · ${chunk.partition}"
-                progress(stage)
-                fetch(chunk, sink) { progress("$stage · $it") }
-            }
-        }
-        if (cache.length() != offer.bytes) throw RepairFailure("Incomplete download.")
-    }
-
-    private fun fetch(plan: Proposal, sink: OutputStream, progress: (String) -> Unit) {
-        require(plan.span.total == TOTAL && plan.span.length <= RepairScan.LIMIT && plan.hash.size == 32)
-        val connection = URL(URL_PATH).openConnection() as HttpsURLConnection
+    fun fetch(network: Network, plan: Proposal, sink: OutputStream, progress: (String) -> Unit) {
+        require(plan.span.total == TOTAL && plan.span.length <= 128 * MIB && plan.hash.size == 32)
+        // Bind DNS and the socket to the selected Wi-Fi network. Never open a
+        // connection on the default route if Android switches to mobile data.
+        val connection = network.openConnection(URL(URL_PATH)) as HttpsURLConnection
         try {
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = false

@@ -305,4 +305,110 @@ class RepairTest {
             }
         } finally { dir.deleteRecursively() }
     }
+
+    @Test fun extendedBudgetAppliesOnlyToTheReportedScan() {
+        // First eight lengths and starts came from the 0.11 screen. All other
+        // entries are generated to exercise the displayed total, not phone evidence.
+        val first = listOf(27634878L, 25492144L, 24798413L, 28256325L,
+            12340337L, 28286227L, 30913379L, 19649047L)
+        val rest = 1076507804L - first.sum()
+        fun reported(delta: Long = 0, parts: Int = 38, count: Int = 394,
+                     different: Boolean = false, start: Long = 7341375318L): Offer {
+            val lengths = first + List(43) { rest / 44 } + (rest / 44 + rest % 44 + delta)
+            var next = start
+            val failed = lengths.mapIndexed { i, len ->
+                val span = Span(next, len, size)
+                next += len
+                val name = if (different && i == 7) "other" else if (i < 49) "vendor" else "test"
+                Mismatch(Proposal(span, hash, name, 196608L + 8192L * i), ByteArray(32))
+            }
+            val other = List(count - failed.size) { Proposal(Span(it.toLong(), 1, size), hash) }
+            return Offer(Catalog(StoredPayload(0, size, 1), other + failed.map { it.chunk }, parts), failed)
+        }
+        val quote = reported()
+        quote.requireDownloadable()
+        assertEquals(1076507804L, quote.bytes)
+        assertEquals("1026.64 MiB", quote.amount)
+        assertTrue("vendor · 49" in quote.summary && "test · 3" in quote.summary)
+        for (wrong in listOf(reported(1), reported(-1), reported(parts = 37), reported(count = 395),
+            reported(different = true), reported(start = 7341375319L), Offer(quote.catalog, quote.failed.dropLast(1))))
+            assertThrows(RepairFailure::class.java) { wrong.requireDownloadable() }
+    }
+
+    @Test fun wifiPolicyRejectsMobileMixedVpnAndDisconnectedNetworks() {
+        val choices = listOf(true, false)
+        for (wifi in choices) for (cell in choices) for (vpn in choices) for (internet in choices)
+            assertEquals(listOf(wifi, cell, vpn, internet) == listOf(true, false, false, true),
+                allowedWifi(wifi, cell, vpn, internet))
+    }
+
+    @Test fun resumeQuotesOnlyMissingChunksAndDetectsChangesBeforeFetching() {
+        val root = java.nio.file.Files.createTempDirectory("od-resume").toFile()
+        val pristine = ByteArray(1000000) { (it * 9).toByte() }
+        val spans = listOf(Span(25, 310009, 1000000), Span(400000, 100000, 1000000), Span(750000, 250000, 1000000))
+        val damaged = pristine.clone().apply { for (s in spans) this[s.start.toInt()]++ }
+        val original = File(root, "source").apply { writeBytes(damaged) }
+        fun bytes(s: Span) = pristine.copyOfRange(s.start.toInt(), s.end.toInt() + 1)
+        val proposals = spans.mapIndexed { i, s -> Proposal(s, sha(bytes(s)), "vendor", i.toLong()) }
+        val catalog = Catalog(StoredPayload(0, 1000000, 1), proposals, 1)
+        val received = mutableListOf<Long>()
+        fun fetch(chunk: Proposal, out: java.io.OutputStream, update: (String) -> Unit) {
+            received.add(chunk.block)
+            VivoRepair.receive(chunk, bytes(chunk.span).inputStream(), out, update)
+        }
+        try {
+            val offer = original.inputStream().use { RepairScan.scan(it.channel, catalog) {} }
+            val storage = PatchStore(root)
+            val full = storage.inspect(offer) {}
+            assertEquals(660009L, full.remaining)
+            assertThrows(CancellationException::class.java) {
+                storage.fill(full, {}) { chunk, out, update ->
+                    if (chunk.block == 1L) {
+                        out.write(1)
+                        throw CancellationException()
+                    }
+                    fetch(chunk, out, update)
+                }
+            }
+            assertEquals(listOf(0L), received)
+            assertEquals(310009L, storage.patch.length())
+            assertEquals(2, requireNotNull(root.list()).size)
+            // Recreate objects after simulated process loss, then re-quote.
+            val resumed = PatchStore(root)
+            val remaining = resumed.inspect(offer) {}
+            assertEquals(350000L, remaining.remaining)
+            assertEquals(listOf(1, 2), remaining.missing)
+            assertTrue("350000 bytes" in remaining.summary)
+            assertThrows(RepairFailure::class.java) {
+                resumed.fill(remaining, {}) { c, out, _ -> out.write(ByteArray(c.span.length.toInt())) }
+            }
+            assertEquals(remaining, resumed.inspect(offer) {})
+            resumed.fill(remaining, {}, ::fetch)
+            assertEquals(listOf(0L, 1L, 2L), received)
+            val offline = resumed.inspect(offer) {}
+            assertEquals(0L, offline.remaining)
+            resumed.fill(offline, {}) { _, _, _ -> fail("No request when complete") }
+            assertArrayEquals(spans.fold(ByteArray(0)) { all, s -> all + bytes(s) }, resumed.patch.readBytes())
+            // Damage saved progress after the quote. No surprise network use.
+            java.io.RandomAccessFile(resumed.patch, "rw").use { it.seek(310019); it.write(1) }
+            assertThrows(RepairFailure::class.java) { resumed.fill(offline, {}, ::fetch) }
+            assertEquals(3, received.size)
+            val repairCache = resumed.inspect(offer) {}
+            assertEquals(listOf(1), repairCache.missing)
+            resumed.fill(repairCache, {}, ::fetch)
+            assertEquals(listOf(0L, 1L, 2L, 1L), received)
+            original.inputStream().use { src ->
+                resumed.patch.inputStream().use { patch ->
+                    RepairedView(src.channel, patch.channel, offer.spans).use { view ->
+                        val output = ByteArrayOutputStream()
+                        VivoRepair.copy(view, output) {}
+                        assertArrayEquals(pristine, output.toByteArray())
+                    }
+                }
+            }
+            resumed.clear()
+            assertFalse(resumed.hasData())
+            assertArrayEquals(damaged, original.readBytes())
+        } finally { root.deleteRecursively() }
+    }
 }

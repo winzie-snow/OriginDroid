@@ -9,30 +9,52 @@ import java.util.Locale
 internal class Catalog(val payload: StoredPayload, val chunks: List<Proposal>, val partitions: Int)
 internal class Mismatch(val chunk: Proposal, val observed: ByteArray)
 
+internal fun downloadSize(bytes: Long) =
+    String.format(Locale.US, "%.2f MiB", bytes.toDouble() / VivoRepair.MIB)
+
 internal class Offer(val catalog: Catalog, val failed: List<Mismatch>) {
     val bytes = failed.sumOf { it.chunk.span.length }
     val spans = failed.map { it.chunk.span }
-    val amount = String.format(Locale.US, "%.2f MiB", bytes.toDouble() / VivoRepair.MIB)
+    val amount = downloadSize(bytes)
     val summary: String get() = buildString {
         append("Checked ${catalog.chunks.size} chunks across ${catalog.partitions} partitions.")
         if (failed.isEmpty()) {
             append("\nAll encoded hashes match.")
         } else {
             append("\n${failed.size} mismatched · $amount ($bytes bytes)")
-            for (item in failed.take(8)) append("\n${item.chunk.label} · ${item.chunk.span.length} bytes")
-            if (failed.size > 8) append("\n… plus ${failed.size - 8} more")
+            // Include every affected partition even when the first has many bad chunks.
+            for ((name, items) in failed.groupBy { it.chunk.partition }) {
+                val first = items.minOf { it.chunk.block }
+                val last = items.maxOf { it.chunk.block }
+                append("\n$name · ${items.size} · ${downloadSize(items.sumOf { it.chunk.span.length })}")
+                append(if (first == last) " · block $first" else " · first $first, last $last")
+            }
         }
     }
 
     fun requireDownloadable() {
         if (failed.isEmpty()) throw RepairFailure("No mismatched chunks. No download needed.")
-        if (bytes > RepairScan.LIMIT) throw RepairFailure("$summary\nAbove the 256 MiB limit. No download.")
         if (failed.size > 64) throw RepairFailure("$summary\nToo many separate requests. No download.")
+        // 0.11 showed the count, total, and the first eight affected blocks.
+        // Do not infer the partition or offset of the other 44 from the screenshot.
+        if (bytes > RepairScan.LIMIT && !reportedScan())
+            throw RepairFailure("$summary\nAbove 256 MiB and different from the approved X100 scan. No download.")
+    }
+
+    private fun reportedScan(): Boolean {
+        if (catalog.partitions != 38 || catalog.chunks.size != 394 ||
+            failed.size != 52 || bytes != RepairScan.REPORTED_BYTES) return false
+        val first = spans.first()
+        if (first.start != VivoRepair.START || first.length != VivoRepair.LENGTH) return false
+        return failed.take(8).withIndex().all { (i, v) ->
+            v.chunk.partition == "vendor" && v.chunk.block == 196608L + 8192L * i
+        }
     }
 }
 
 internal object RepairScan {
     const val LIMIT = 256 * VivoRepair.MIB
+    const val REPORTED_BYTES = 1_076_507_804L
     private const val BUFFER = 256 * 1024
 
     fun catalog(source: FileChannel): Catalog {
@@ -92,14 +114,20 @@ internal object RepairScan {
 
     private fun hash(source: FileChannel, span: Span, buf: ByteBuffer, step: (Long) -> Unit): ByteArray {
         if (source.size() != span.total) throw RepairFailure("The selected file changed size.")
+        return digest(source, span.start, span.length, buf, step)
+    }
+
+    internal fun digest(source: FileChannel, start: Long, length: Long, buf: ByteBuffer,
+                        step: (Long) -> Unit): ByteArray {
+        require(length > 0 && start in 0..source.size() - length)
         val digest = MessageDigest.getInstance("SHA-256")
         var next = 0L
-        while (next < span.length) {
+        while (next < length) {
             step(next)
             buf.clear()
-            buf.limit(minOf(span.length - next, buf.capacity().toLong()).toInt())
-            val read = source.read(buf, span.start + next)
-            if (read <= 0) throw RepairFailure("Incomplete read while checking the local ZIP.")
+            buf.limit(minOf(length - next, buf.capacity().toLong()).toInt())
+            val read = source.read(buf, start + next)
+            if (read <= 0) throw RepairFailure("Incomplete read while checking local data.")
             next += read
             buf.flip()
             digest.update(buf)

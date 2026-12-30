@@ -4,13 +4,14 @@ OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo Origin
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
-## X100 ZIP repair in OriginDroid Test 0.11
+## X100 ZIP repair in OriginDroid Test 0.12
 
-The [0.10 phone test](HANDOFF.md#011--scan-all-x100-partitions-before-repair) confirmed the replacement for one vendor chunk. The resulting ZIP still differed from the reference. Keep the original ZIP and the working 0.5 installation. The 0.11 repair APK has its own storage and needs no .vrom.
+The [0.11 Meizu scan](HANDOFF.md#012--resume-the-x100-repair-over-wi-fi) stopped at 52 mismatches totaling 1,076,507,804 bytes. Nothing downloaded. Keep the original X100 China 15.1.21.3 ZIP and the working 0.5 installation. The 0.12 repair APK installs alongside both previous versions. It needs no .vrom.
 
-1. Allow 9 GiB of free internal storage. Install the APK from the `OriginDroid-repair` artifact. Tap **Choose X100 ZIP** and select the original X100 China 15.1.21.3 ZIP. Leave the app open for the offline scan.
-2. Review the mismatch count, affected chunks and total size. Only **Download … & repair** contacts Vivo. It requests the listed total from the same ZIP, up to 256 MiB. No files are uploaded. The previous temporary replacement was discarded, so the total may include that chunk again.
-3. Wait for the final message. The app checks the five Android images, the payload CRC and the complete ZIP. It saves a new copy under **Downloads/OriginDroid** only if all checks pass and the saved file also matches the reference. If the scan or repair stops, send the final message. Never flash this ZIP.
+1. Leave 11 GB free and connect to Wi-Fi. Install the APK from the `OriginDroid-repair` artifact. Tap **Choose X100 ZIP** and select the original local ZIP. Scanning is offline.
+2. Review the affected partitions and remaining bytes. Tap **Download … & repair** and keep OriginDroid open. The reported 52-chunk scan permits 1,026.64 MiB. Other scans retain the 256 MiB cap. No files are uploaded. Mobile data and VPN routes are blocked.
+3. If interrupted, tap **Check progress offline** or choose the same ZIP again after reopening. Verified chunks are reused. An unfinished chunk restarts. Check the remaining total before tapping again. Once all replacements are saved, **Verify & save offline** needs no connection.
+4. The app checks five Android images, the payload CRC and the full ZIP. Only a verified copy that also passes read-back appears in **Downloads/OriginDroid**. Completed chunks are cleared on success or manually with **Clear saved chunks**. Share the result screen only. Never flash this ZIP.
 
 The repair build excludes the guest engine. The ordinary guest build has no internet permission. Even a complete match cannot establish authenticity or boot support.
 

@@ -3,6 +3,7 @@ package dev.winzie.origindroid
 
 import android.app.Application
 import android.content.ContentValues
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -12,21 +13,24 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import java.io.File
+import kotlinx.coroutines.sync.Mutex
 import java.io.IOException
 import java.nio.channels.FileChannel
 
 internal data class RepairState(
-    val message: String = "Select your original X100 China ZIP. The first check is offline.",
-    val offer: Offer? = null, val busy: Boolean = false, val finishing: Boolean = false,
-    val complete: Boolean = false
+    val message: String = "Select your original X100 China ZIP for an offline scan.",
+    val plan: RepairPlan? = null, val busy: Boolean = false, val finishing: Boolean = false,
+    val complete: Boolean = false, val retry: Boolean = false, val saved: Boolean = false
 )
 
 class RepairModel(private val app: Application) : AndroidViewModel(app) {
+    // Multiple activity windows share a single private set of verified chunks.
+    private companion object { val access = Mutex() }
     private val resolver = app.contentResolver
+    private val store = PatchStore(app.noBackupFilesDir)
     private var selected: Uri? = null
     private var job: Job? = null
-    internal val state = MutableStateFlow(RepairState())
+    internal val state = MutableStateFlow(RepairState(saved = store.hasData()))
 
     private fun <T> readOnly(uri: Uri, block: (FileChannel) -> T): T {
         val fd = resolver.openFileDescriptor(uri, "r") ?: throw IOException()
@@ -40,18 +44,45 @@ class RepairModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun start() {
-        val approved = state.value.offer ?: return
+        val approved = state.value.plan ?: return
         if (state.value.busy) return
         selected?.let { run(it, approved) }
+    }
+
+    fun review() {
+        if (state.value.retry && !state.value.busy) selected?.let { run(it, null) }
+    }
+
+    fun discard() {
+        if (state.value.busy || !access.tryLock()) return
+        try {
+            store.clear()
+            state.value = RepairState("Saved chunks cleared. Your original ZIP is unchanged.", retry = selected != null)
+        } catch (e: RepairFailure) {
+            state.value = RepairState(e.detail, saved = store.hasData())
+        } finally {
+            access.unlock()
+        }
     }
 
     fun cancel() {
         if (!state.value.finishing) job?.cancel()
     }
 
-    private fun run(uri: Uri, approved: Offer?) {
+    private fun stopped(reason: String, approved: RepairPlan?) {
+        val saved = store.hasData()
+        val note = if (saved) "\nSelect the same ZIP to reuse verified chunks. An incomplete chunk restarts."
+                   else ""
+        state.value = RepairState(reason + note, retry = approved != null || saved, saved = saved)
+    }
+
+    private fun run(uri: Uri, approved: RepairPlan?) {
         state.value = RepairState("Checking the X100 manifest…", busy = true)
         job = viewModelScope.launch(Dispatchers.IO) {
+            if (!access.tryLock()) {
+                state.value = RepairState("Another OriginDroid window is working. Try again after it finishes.")
+                return@launch
+            }
             val progress: (String) -> Unit = { message ->
                 ensureActive()
                 if (message != state.value.message) state.value = RepairState(message, busy = true)
@@ -59,8 +90,6 @@ class RepairModel(private val app: Application) : AndroidViewModel(app) {
             var stage = "reading the local ZIP"
             try {
                 readOnly(uri) { source ->
-                    // Revalidate on the actual descriptor used for copying. A
-                    // provider can change its file after the initial preview.
                     val catalog = RepairScan.catalog(source)
                     ensureActive()
                     if (approved == null) {
@@ -68,45 +97,53 @@ class RepairModel(private val app: Application) : AndroidViewModel(app) {
                         ensureActive()
                         if (offer.failed.isEmpty()) {
                             VivoRepair.verify(source, catalog, progress)
-                            state.value = RepairState("Your original ZIP already matches. Verified 5 of 5 Android images. No download or copy needed.", complete = true)
+                            state.value = RepairState("Your original ZIP already matches. Verified 5 of 5 Android images. No download or copy needed.",
+                                complete = true, saved = store.hasData())
                         } else {
-                            offer.requireDownloadable()
-                            state.value = RepairState(offer.summary, offer = offer)
+                            val plan = store.inspect(offer, progress)
+                            ensureActive()
+                            state.value = RepairState(plan.summary, plan = plan, saved = store.hasData())
                         }
                         return@readOnly
                     }
-                    RepairScan.confirm(source, approved, catalog, progress)
+                    RepairScan.confirm(source, approved.offer, catalog, progress)
                     val storage = StatFs(Environment.getExternalStorageDirectory().absolutePath)
-                    if (storage.availableBytes < VivoRepair.TOTAL + approved.bytes + 128 * VivoRepair.MIB)
-                        throw RepairFailure("Keep at least 9 GiB free on internal storage and choose the ZIP again.")
-                    val patch = File.createTempFile("x100-", ".part", app.cacheDir)
-                    try {
-                        stage = "downloading the approved ranges from Vivo"
-                        VivoRepair.download(approved, patch, progress)
-                        progress("Replacements match. Checking the combined ZIP…")
-                        stage = "checking the combined ZIP"
-                        val name = patch.inputStream().use { input ->
-                            RepairedView(source, input.channel, approved.spans).use { candidate ->
-                                VivoRepair.verify(candidate, catalog, progress)
-                                ensureActive()
-                                stage = "saving the new ZIP"
-                                savePending(uri, candidate, progress) { stage = "checking the saved ZIP" }
-                            }
-                        }
-                        state.value = RepairState("ZIP SHA-256 matches the reference.\nVerified 5 of 5 Android images.\n\nDownloads/OriginDroid/$name", complete = true)
-                    } finally {
-                        patch.delete()
+                    // Allow for the final copy, the remaining patch and a temporary range.
+                    if (storage.availableBytes < VivoRepair.TOTAL + approved.remaining + 256 * VivoRepair.MIB)
+                        throw RepairFailure("Keep 11 GB free on internal storage and check progress again.")
+                    stage = "checking saved replacements"
+                    val wifi by lazy { WifiDownload(requireNotNull(app.getSystemService(ConnectivityManager::class.java))) }
+                    store.fill(approved, progress) { chunk, out, update ->
+                        stage = "downloading ${chunk.label} over Wi-Fi"
+                        wifi.fetch(chunk, out, update)
+                        stage = "saving ${chunk.label} on this phone"
                     }
+                    progress("Replacements ready. Checking the combined ZIP…")
+                    stage = "checking the combined ZIP"
+                    val name = store.patch.inputStream().use { input ->
+                        RepairedView(source, input.channel, approved.offer.spans).use { candidate ->
+                            VivoRepair.verify(candidate, catalog, progress)
+                            ensureActive()
+                            stage = "saving the new ZIP"
+                            savePending(uri, candidate, progress) { stage = "checking the saved ZIP" }
+                        }
+                    }
+                    val cleanup = runCatching { store.clear() }.isSuccess
+                    val note = if (cleanup) "" else "\nClear saved chunks to reclaim storage."
+                    state.value = RepairState("ZIP SHA-256 matches the reference.\nVerified 5 of 5 Android images.\n\nDownloads/OriginDroid/$name$note",
+                        complete = true, saved = !cleanup)
                 }
             } catch (e: CancellationException) {
-                if (!state.value.complete) state.value = RepairState("Cancelled. Your original ZIP is unchanged.")
+                if (!state.value.complete) stopped("Stopped. Your original ZIP is unchanged.", approved)
             } catch (e: RepairFailure) {
-                state.value = RepairState(e.detail)
+                stopped(e.detail, approved)
             } catch (_: LinkageError) {
-                state.value = RepairState("Couldn’t load the Android image decoder.")
+                stopped("Couldn’t load the Android image decoder.", approved)
             } catch (e: Exception) {
                 val message = if (isActive) "Stopped while $stage (${e.javaClass.simpleName})." else "Cancelled."
-                state.value = RepairState(message + " Your original ZIP is unchanged.")
+                stopped("$message Your original ZIP is unchanged.", approved)
+            } finally {
+                access.unlock()
             }
         }
     }
