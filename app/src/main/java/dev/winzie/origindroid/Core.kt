@@ -32,7 +32,7 @@ fun inspect(context: Context, uri: Uri, progress: ((String) -> Unit)? = null): F
     if (descriptor != null) {
         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
             val indexed = try {
-                inspectSeekable(stream.channel, progress)
+                inspectSeekable(stream.channel, progress) ?: imagePreview(stream.channel)
             } catch (cancel: java.util.concurrent.CancellationException) {
                 throw cancel
             } catch (_: Exception) { null }

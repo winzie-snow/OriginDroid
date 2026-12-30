@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.viewModels
@@ -92,7 +93,7 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test09")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test13")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
@@ -135,16 +136,25 @@ private fun App(model: GuestModel) {
         }
     }
 
-    fun checkImages(document: Uri) {
+    fun checkImages(document: Uri, inventory: Boolean = false) {
         if (busy) return
+        val original = firmware ?: return
         busy = true
         checkStatus.value = "Reading the selected file…"
         checkJob = scope.launch {
             try {
                 val checked = withContext(Dispatchers.IO) {
-                    inspect(context, document) { message ->
+                    val show: (String) -> Unit = { message ->
                         ensureActive()
                         checkStatus.value = message
+                    }
+                    if (!inventory) inspect(context, document, show)
+                    else {
+                        val fd = requireNotNull(context.contentResolver.openFileDescriptor(document, "r"))
+                        val lines = ParcelFileDescriptor.AutoCloseInputStream(fd).use {
+                            Inventory.inspect(it.channel, context.cacheDir, show)
+                        }
+                        original.copy(preview = original.preview.copy(details = lines))
                     }
                 }
                 firmware = checked
@@ -233,16 +243,23 @@ private fun App(model: GuestModel) {
                     1 -> {
                         item {
                             Panel("Inspect a local file") {
-                                Text("Choose a local file. For the X100 OTA, look under vendor for the automatic block 196608 check. The file stays unchanged.")
+                                Text("Choose the repaired ZIP in Downloads/OriginDroid or a local generic system.img. Inspection stays offline.")
                                 Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Choose firmware file") }
                                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 if (checkJob != null) {
                                     Text(status)
                                     TextButton(onClick = { checkJob?.cancel() }) { Text("Cancel check") }
-                                } else if (firmware?.preview?.canVerify == true && selected != null) {
-                                    Text("Optional offline check. Reads the supported images and compares their hashes. It can take several minutes. No images are saved.")
-                                    OutlinedButton(onClick = { selected?.let { checkImages(it) } }, enabled = !busy) {
-                                        Text("Check image hashes")
+                                } else if (selected != null) {
+                                    if (firmware?.preview?.canListFiles == true) {
+                                        Text("Check the runtime, launcher and vendor files. For the X100 ZIP, allow 9 GB of temporary space and keep the app open.")
+                                        Button(onClick = { selected?.let { checkImages(it, inventory = true) } }, enabled = !busy) {
+                                            Text("Inspect Android files")
+                                        }
+                                    }
+                                    if (firmware?.preview?.canVerify == true) {
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it) } }, enabled = !busy) {
+                                            Text("Check image hashes")
+                                        }
                                     }
                                 }
                             }
@@ -252,7 +269,6 @@ private fun App(model: GuestModel) {
                                 Panel(f.name) {
                                     Text(f.preview.format + if (f.size >= 0) " • ${f.size / 1_048_576} MiB" else "")
                                     if (f.preview.details.isNotEmpty()) {
-                                        Text(f.preview.details.joinToString("\n"))
                                         TextButton(enabled = !busy, onClick = {
                                             val text = f.preview.details.joinToString("\n")
                                             context.getSystemService(ClipboardManager::class.java)
@@ -260,6 +276,7 @@ private fun App(model: GuestModel) {
                                             if (Build.VERSION.SDK_INT < 33)
                                                 Toast.makeText(context, "Preview copied", Toast.LENGTH_SHORT).show()
                                         }) { Text("Copy preview") }
+                                        Text(f.preview.details.joinToString("\n"))
                                     }
                                     if (f.preview.recognised) {
                                         Text("Saving keeps only the name and format. It won’t install or start this firmware.")

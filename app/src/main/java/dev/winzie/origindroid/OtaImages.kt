@@ -63,6 +63,16 @@ private class OperationStream(
     private val write: Write, private val expected: Long, private val digest: MessageDigest?,
     private val tick: ((Long) -> Unit)?
 ) {
+    private var output: FileChannel? = null
+    private fun emit(data: ByteBuffer) {
+        // The decoder reuses this buffer after the callback returns.
+        output?.let { sink ->
+            val copy = data.duplicate()
+            while (copy.hasRemaining()) if (sink.write(copy) <= 0) throw IOException("Short image write")
+        }
+        digest?.update(data)
+    }
+
     private val encodedHash = MessageDigest.getInstance("SHA-256")
     private var observed: ByteArray? = null
     private val header = if (write.first == 0L) ByteBuffer.allocate(4100) else null
@@ -126,12 +136,13 @@ private class OperationStream(
             prefix.limit(minOf(count, header.remaining()))
             header.put(prefix)
         }
-        digest?.update(data)
+        emit(data)
         produced += count
     }
 
     // No header or digest result is published until the entire operation checks out.
-    fun run(): String? {
+    fun run(destination: FileChannel? = null): String? {
+        output = destination
         tick?.invoke(0L)
         when (write.code) {
             0 -> while (read < write.length) {
@@ -142,7 +153,7 @@ private class OperationStream(
             6 -> while (produced < expected) {
                 if (produced != 0L) tick?.invoke(produced)
                 val size = minOf(IO_BYTES.toLong(), expected - produced).toInt()
-                digest?.update(scratch.zeros, 0, size)
+                emit(ByteBuffer.wrap(scratch.zeros, 0, size))
                 produced += size
             }
             14 -> {
@@ -266,7 +277,8 @@ internal class ImageReader(private val file: OtaFile, private val start: Long,
     }
 
     /** Stream in target order. A match covers all target bytes, including explicit zero fills. */
-    fun verify(image: ImagePlan, check: ImageCheck, progress: (String) -> Unit, lines: MutableList<String>): Boolean {
+    fun verify(image: ImagePlan, check: ImageCheck, progress: (String) -> Unit, lines: MutableList<String>,
+               destination: FileChannel? = null): Boolean {
         val target = requireNotNull(image.hash)
         val total = requireNotNull(image.bytes)
         require(check.reason == null && check.writes.isNotEmpty())
@@ -279,7 +291,7 @@ internal class ImageReader(private val file: OtaFile, private val start: Long,
                     progress("Checking ${image.name} · ${(done + pos) * 100 / total}%")
                 }
                 try {
-                    op.run()?.let { lines += "  $it" }
+                    op.run(destination)?.let { lines += "  $it" }
                 } catch (e: Unreadable) {
                     // Preserve the original failure even if a reread succeeds.
                     if (write.code == 14 || write.code == 0) {
@@ -299,7 +311,8 @@ internal class ImageReader(private val file: OtaFile, private val start: Long,
         } catch (e: Unreadable) {
             "${e.reason} at destination block ${done / block}"
         } catch (_: IOException) {
-            "document read failed at destination block ${done / block}"
+            if (destination == null) "document read failed at destination block ${done / block}"
+            else "image I/O failed at block ${done / block}. Check free space"
         } catch (_: LinkageError) {
             "decoder not loaded"
         }

@@ -29,13 +29,13 @@ internal class ArchiveCheck(val sha: String, val crcMatches: Boolean)
 // measured payload, twice checked and included in the approved total.
 internal object VivoRepair {
     const val URL_PATH = "https://sysuptxdl.vivo.com.cn/upgrade/oem/files/2025112122094088357ac0f321957cc8cb51ef5806ff68.zip"
-    const val BUILD = "vivo/PD2309/PD2309:15/AP3A.240905.015.A1/compiler11211803:user/release-keys"
-    const val TOTAL = 8939420189L
+    const val BUILD = X100Package.BUILD
+    const val TOTAL = X100Package.SIZE
     const val START = 7341375318L
     const val LENGTH = 27634878L
     // Whole ZIP checksum published by the X100 firmware index. This is a
     // reference for accidental damage, not proof of the publisher's identity.
-    const val REFERENCE = "22faef6940eb6f9df62c1172995593f14a976e436ed0284873fb33cd3cbf3844"
+    const val REFERENCE = X100Package.SHA256
     const val MIB = 1048576L
     private const val CHUNK = 256 * 1024
 

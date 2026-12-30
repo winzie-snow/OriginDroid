@@ -21,6 +21,17 @@ jobs:
         run: python3 scripts/smoke.py
       - name: Prepare matching GPL sources
         run: bash scripts/bundle-source.sh
+      - name: Prepare disposable filesystem fixtures without mounting images
+        run: |
+          set -eu
+          fixtures="$RUNNER_TEMP/filesystem-tests"
+          mkdir -p "$fixtures"
+          if ! command -v mkfs.erofs >/dev/null; then
+            (cd "$fixtures" && apt-get download erofs-utils && dpkg-deb -x erofs-utils*.deb tools)
+            export PATH="$fixtures/tools/usr/bin:$fixtures/tools/usr/sbin:$PATH"
+          fi
+          bash scripts/test-filesystems.sh "$fixtures"
+          echo "ORIGIN_FS_FIXTURES=$fixtures" >> "$GITHUB_ENV"
       - name: Check Vivo response headers when the repair URL changes
         if: github.event_name == 'push' && github.ref == 'refs/heads/feat/native-runtime'
         run: |

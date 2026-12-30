@@ -7,6 +7,12 @@ tools = {"origin_engine", "vine_wl", "vine_lmkd", "vine_pulse", "tawcroot", "bin
 libraries = {"androidx.graphics.path", "origin_display", "ota_zstd", "probe", "vine_vold_shim", "vine_gralloc"}
 with ZipFile(sys.argv[1]) as apk:
     entries = apk.namelist()
+    manifest = apk.read("AndroidManifest.xml")
+    def declares(text):
+        return text.encode() in manifest or text.encode("utf-16le") in manifest
+    assert declares("dev.winzie.origindroid.runtime.test13")
+    assert declares("OriginDroid Test 0.13") and declares("MainActivity")
+    assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
     print("Native payload", sorted(libs))
