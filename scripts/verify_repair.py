@@ -16,8 +16,8 @@ with ZipFile(sys.argv[1]) as archive:
     def declared(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
 
-    assert declared("dev.winzie.origindroid.runtime.test10")
-    assert declared("OriginDroid Test 0.10")
+    assert declared("dev.winzie.origindroid.runtime.test11")
+    assert declared("OriginDroid Test 0.11")
     assert declared("android.permission.INTERNET")
     assert declared("RepairActivity") and not declared("MainActivity")
     assert not any(n.endswith((".zip", ".img", ".vrom", ".jks", ".key", ".keystore")) for n in names)

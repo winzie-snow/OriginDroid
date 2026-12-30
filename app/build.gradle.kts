@@ -27,8 +27,8 @@ android {
     }
     // The optional download build cannot launch guests or package their tools.
     buildTypes.create("repair") {
-        applicationIdSuffix = ".test10"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.10"
+        applicationIdSuffix = ".test11"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.11"
         signingConfig = signingConfigs.getByName("debug")
         externalNativeBuild { cmake { targets += "ota_zstd" } }
         matchingFallbacks += "release"
@@ -42,8 +42,8 @@ android {
 androidComponents.onVariants { variant ->
     if (variant.buildType == "repair") {
         variant.outputs.forEach {
-            it.versionCode.set(10)
-            it.versionName.set("0.10-repair")
+            it.versionCode.set(11)
+            it.versionName.set("0.11-repair")
         }
     } else {
         variant.sources.jniLibs?.addStaticSourceDirectory("build/engine/lib")

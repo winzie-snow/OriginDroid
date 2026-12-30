@@ -202,6 +202,12 @@ internal class Payload(private val evidence: OtaEvidence) {
             (signaturesSize == null || signaturesSize == 0L || signaturesOffset != null)
         val checker = if (location != null && bounds && blockSize in setOf(4096L, 8192L, 16384L))
             ImageReader(location, blobStart, dataBytes, blockSize) else null
+        // Preserve the validated offsets of a full X100 payload for the optional
+        // repair build. No boot or peripheral image is unpacked by the scan.
+        if (isX100 && location != null && bounds && blockSize == 4096L && !partial && !delta &&
+            issues.isEmpty() && progress == null) {
+            evidence.layout = OtaLayout(location.documentOffset(blobStart), dataBytes, parts.values.toList())
+        }
         if (checker == null) lines += when {
             !bounds -> "Invalid payload data bounds. No image bytes read."
             location == null -> "No direct access to payload data. Only the manifest was inspected."

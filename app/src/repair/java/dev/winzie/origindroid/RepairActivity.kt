@@ -48,7 +48,7 @@ private fun RepairPanel(model: RepairModel) {
                 .padding(horizontal = 22.dp, vertical = 30.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("OriginDroid Test 0.10", style = MaterialTheme.typography.labelLarge,
+            Text("OriginDroid Test 0.11", style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary)
             Text("Repair Vivo ZIP", style = MaterialTheme.typography.headlineLarge)
             Text("X100 China · PD2309 · 15.1.21.3", style = MaterialTheme.typography.titleMedium)
@@ -60,21 +60,21 @@ private fun RepairPanel(model: RepairModel) {
                         Text("Keep OriginDroid open. This may take several minutes.")
                         if (!state.finishing) TextButton(onClick = model::cancel) { Text("Cancel") }
                     } else {
-                        if (state.ready) {
+                        state.offer?.let { offer ->
                             Button(onClick = model::start, modifier = Modifier.fillMaxWidth()) {
-                                Text("Download 26.4 MiB & repair")
+                                Text("Download ${offer.amount} & repair")
                             }
                         }
                         OutlinedButton(onClick = { choose.launch(arrayOf("*/*")) },
                             modifier = Modifier.fillMaxWidth()) {
-                            Text(if (state.ready || state.complete) "Choose another ZIP" else "Choose X100 ZIP")
+                            Text(if (state.offer != null || state.complete) "Choose another ZIP" else "Choose X100 ZIP")
                         }
                     }
                 }
             }
             Text("Your original stays unchanged", style = MaterialTheme.typography.titleMedium)
             Text("Allow 9 GiB free. After all checks pass, a new ZIP appears in Downloads/OriginDroid.")
-            Text("Only the repair button contacts Vivo. It requests one range from sysuptxdl.vivo.com.cn. Your files stay on this phone.",
+            Text("Only the repair button contacts Vivo. It downloads the listed total from sysuptxdl.vivo.com.cn, up to 256 MiB. Your files stay on this phone.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("For offline inspection only. Never flash this X100 firmware to your phone. Guest launch is disabled in this test.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

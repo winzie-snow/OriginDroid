@@ -185,7 +185,10 @@ internal fun inspectSeekable(file: FileChannel, progress: ((String) -> Unit)? = 
     val result = file.readMember(payload, dir.offset, MAX_MANIFEST + 1024 * 1024) {
         // Only a stored entry maps directly to offsets in the document.
         val location = if (it is Window) OtaFile(file, it.next, payload.size) else null
-        inspectPayload(it, payload.size, meta, true, location, progress)
+        inspectPayload(it, payload.size, meta, true, location, progress).also { inspection ->
+            if (location != null) inspection.evidence.payload =
+                StoredPayload(location.documentOffset(0), payload.size, payload.crc)
+        }
     }
     return result.copy(details = warnings + result.details)
 }

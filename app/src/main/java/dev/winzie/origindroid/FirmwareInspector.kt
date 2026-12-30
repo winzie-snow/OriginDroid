@@ -8,11 +8,17 @@ import java.util.zip.ZipInputStream
 // Only structured results from the parser may qualify an operation for repair.
 // Never interpret strings from a displayed report or a document name as evidence.
 internal class VendorMismatch(val offset: Long, val length: Long, val decoded: Long, val expected: ByteArray)
+internal data class OtaLayout(
+    val firstBlob: Long, val blobBytes: Long, val partitions: List<ImagePlan>
+)
+internal data class StoredPayload(val start: Long, val length: Long, val crc: Long)
 class OtaEvidence {
     internal var build: String? = null
     internal var vendorMismatch: VendorMismatch? = null
     internal var vendorMatched = false
     internal var verified = 0
+    internal var layout: OtaLayout? = null
+    internal var payload: StoredPayload? = null
 }
 
 data class Inspection(val format: String, val recognised: Boolean, val details: List<String> = emptyList(),

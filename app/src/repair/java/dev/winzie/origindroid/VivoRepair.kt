@@ -9,6 +9,7 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.security.MessageDigest
+import java.util.zip.CRC32
 import javax.net.ssl.HttpsURLConnection
 
 internal class RepairFailure(val detail: String) : IOException(detail)
@@ -18,10 +19,14 @@ internal data class Span(val start: Long, val length: Long, val total: Long) {
     val end get() = start + length - 1
 }
 
-internal class Proposal(val span: Span, val hash: ByteArray)
+internal class Proposal(val span: Span, val hash: ByteArray, val partition: String = "", val block: Long = 0) {
+    val label get() = "$partition · block $block"
+}
 
-// This test is intentionally tied to one public package. Never construct a
-// request from a file name, URL, offset or other string supplied by a document.
+internal class ArchiveCheck(val sha: String, val crcMatches: Boolean)
+
+// One public package. The URL is fixed and all ranges must be inside the
+// measured payload, twice checked and included in the approved total.
 internal object VivoRepair {
     const val URL_PATH = "https://sysuptxdl.vivo.com.cn/upgrade/oem/files/2025112122094088357ac0f321957cc8cb51ef5806ff68.zip"
     const val BUILD = "vivo/PD2309/PD2309:15/AP3A.240905.015.A1/compiler11211803:user/release-keys"
@@ -34,28 +39,21 @@ internal object VivoRepair {
     const val MIB = 1048576L
     private const val CHUNK = 256 * 1024
 
-    fun select(total: Long, inspection: Inspection?): Proposal {
-        if (total != TOTAL || inspection == null || !inspection.recognised ||
-            !inspection.canVerify || inspection.evidence.build != BUILD)
-            throw RepairFailure("Choose the original 8,525 MiB X100 ZIP for build compiler11211803.")
-        val evidence = inspection.evidence
-        if (evidence.vendorMatched)
-            throw RepairFailure("This vendor chunk already matches and decodes. No repair needed for this chunk.")
-        val op = evidence.vendorMismatch
-        if (op == null || op.offset != START || op.length != LENGTH || op.decoded != 32 * MIB ||
-            op.expected.size != 32) throw RepairFailure("The known vendor mismatch was not found. No download.")
-        return Proposal(Span(START, LENGTH, total), op.expected.clone())
+    fun download(offer: Offer, cache: File, progress: (String) -> Unit) {
+        offer.requireDownloadable()
+        cache.outputStream().use { sink ->
+            for ((index, mismatch) in offer.failed.withIndex()) {
+                val chunk = mismatch.chunk
+                val stage = "Downloading ${index + 1} of ${offer.failed.size} · ${chunk.partition}"
+                progress(stage)
+                fetch(chunk, sink) { progress("$stage · $it") }
+            }
+        }
+        if (cache.length() != offer.bytes) throw RepairFailure("Incomplete download.")
     }
 
-    fun inspect(source: FileChannel): Proposal {
-        val total = source.size()
-        if (total != TOTAL) throw RepairFailure("Choose the original 8,525 MiB X100 ZIP.")
-        return select(total, inspectSeekable(source))
-    }
-
-    fun download(plan: Proposal, cache: File, progress: (String) -> Unit) {
-        require(plan.span.start == START && plan.span.length == LENGTH && plan.span.total == TOTAL)
-        progress("Connecting to Vivo…")
+    private fun fetch(plan: Proposal, sink: OutputStream, progress: (String) -> Unit) {
+        require(plan.span.total == TOTAL && plan.span.length <= RepairScan.LIMIT && plan.hash.size == 32)
         val connection = URL(URL_PATH).openConnection() as HttpsURLConnection
         try {
             connection.requestMethod = "GET"
@@ -63,14 +61,14 @@ internal object VivoRepair {
             connection.useCaches = false
             connection.connectTimeout = 20000
             connection.readTimeout = 25000
-            connection.setRequestProperty("Range", "bytes=$START-${START + LENGTH - 1}")
+            connection.setRequestProperty("Range", "bytes=${plan.span.start}-${plan.span.end}")
             connection.setRequestProperty("Accept-Encoding", "identity")
             val status = connection.responseCode
             // Reject a redirect or an entire ZIP before opening the body.
             checkResponse(plan.span, status, connection.getHeaderField("Content-Range"),
                 connection.contentLengthLong, connection.contentEncoding)
             connection.inputStream.use { body ->
-                cache.outputStream().use { sink -> receive(plan, body, sink, progress) }
+                receive(plan, body, sink, progress)
             }
         } finally {
             connection.disconnect()
@@ -90,7 +88,7 @@ internal object VivoRepair {
         val bytes = ByteArray(CHUNK)
         var count = 0L
         while (count < plan.span.length) {
-            progress("Downloading 26.4 MiB · ${count * 100 / plan.span.length}%")
+            progress("${count * 100 / plan.span.length}%")
             val n = body.read(bytes, 0, minOf(plan.span.length - count, CHUNK.toLong()).toInt())
             if (n <= 0) throw RepairFailure("The partial download ended early.")
             digest.update(bytes, 0, n)
@@ -117,45 +115,61 @@ internal object VivoRepair {
         }
     }
 
-    fun copy(span: Span, source: FileChannel, replacement: FileChannel, output: OutputStream,
-             progress: (String) -> Unit) {
-        if (source.size() != span.total || replacement.size() != span.length)
-            throw RepairFailure("The file size changed during repair.")
+    fun copy(source: FileChannel, output: OutputStream, progress: (String) -> Unit) {
         val bytes = ByteArray(CHUNK)
-        var written = 0L
-        fun append(file: FileChannel, from: Long, n: Long) {
-            stream(file, from, n, bytes) { size, _ ->
-                progress("Saving a new copy · ${written * 100 / span.total}%")
-                output.write(bytes, 0, size)
-                written += size
+        val total = source.size()
+        stream(source, 0L, total, bytes) { size, written ->
+            progress("Saving verified ZIP · ${written * 100 / total}%")
+            output.write(bytes, 0, size)
+        }
+    }
+
+    internal fun archiveCheck(file: FileChannel, total: Long, payload: StoredPayload?,
+                              progress: (String) -> Unit): ArchiveCheck {
+        if (file.size() != total) throw RepairFailure("The ZIP has the wrong size.")
+        val hash = MessageDigest.getInstance("SHA-256")
+        val crc = CRC32()
+        val buffer = ByteArray(CHUNK)
+        stream(file, 0L, total, buffer) { size, bytes ->
+            progress("Checking ZIP · ${bytes * 100 / total}%")
+            hash.update(buffer, 0, size)
+            if (payload != null) {
+                val first = maxOf(bytes - size, payload.start)
+                val end = minOf(bytes, payload.start + payload.length)
+                if (first < end) crc.update(buffer, (first - (bytes - size)).toInt(), (end - first).toInt())
             }
         }
-        append(source, 0, span.start)
-        append(replacement, 0, span.length)
-        append(source, span.end + 1, span.total - span.end - 1)
-        if (written != span.total) throw RepairFailure("The copy is incomplete.")
+        val sha = hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        return ArchiveCheck(sha, crc.value == payload?.crc)
     }
 
     internal fun checkZip(file: FileChannel, total: Long, reference: String, progress: (String) -> Unit) {
-        if (file.size() != total) throw RepairFailure("The saved copy has the wrong size.")
-        val hash = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(CHUNK)
-        stream(file, 0L, total, buffer) { size, bytes ->
-            progress("Checking saved ZIP · ${bytes * 100 / total}%")
-            hash.update(buffer, 0, size)
-        }
-        val actual = hash.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-        if (actual != reference)
-            throw RepairFailure("The replacement matched but the ZIP still differs from the reference. SHA-256 $actual")
+        if (archiveCheck(file, total, null, progress).sha != reference)
+            throw RepairFailure("Saved copy failed the SHA-256 read-back check. No ZIP published.")
     }
 
-    fun verify(file: FileChannel, plan: Proposal, progress: (String) -> Unit) {
-        checkZip(file, plan.span.total, REFERENCE, progress)
-        progress("ZIP matches. Checking Android images…")
+    // The outer hash and reconstructed image checks are independent. Report
+    // both even if an unrelated byte outside the Android images has changed.
+    fun verify(file: FileChannel, catalog: Catalog, progress: (String) -> Unit) {
+        val archive = archiveCheck(file, TOTAL, catalog.payload, progress)
+        progress("Checking Android images…")
         val result = inspectSeekable(file, progress)
-        if (result == null || result.evidence.build != BUILD || result.evidence.verified != 5) {
-            val clue = result?.details?.firstOrNull { "SHA-256 •" in it && "matches target image" !in it }
-            throw RepairFailure("ZIP matches. Verified ${result?.evidence?.verified ?: 0} of 5 images. ${clue.orEmpty()}")
-        }
+        validate(archive, result)
+    }
+
+    internal fun validate(archive: ArchiveCheck, result: Inspection?) {
+        val zipMatch = archive.sha == REFERENCE
+        val sameBuild = result?.evidence?.build == BUILD
+        val count = result?.evidence?.verified ?: 0
+        if (zipMatch && sameBuild && count == 5 && archive.crcMatches) return
+        throw RepairFailure(buildString {
+            appendLine("Verified $count of 5 Android images.")
+            appendLine("Payload CRC-32 · " + if (archive.crcMatches) "matches ZIP index" else "differs from ZIP index")
+            appendLine("ZIP SHA-256 · " + if (zipMatch) "matches reference" else "differs from reference")
+            if (!sameBuild) appendLine("Build could not be confirmed.")
+            result?.details?.firstOrNull { "SHA-256 •" in it && "matches target image" !in it }?.let { appendLine(it.trim()) }
+            if (!zipMatch) appendLine(archive.sha)
+            append("No ZIP saved. Original unchanged.")
+        })
     }
 }

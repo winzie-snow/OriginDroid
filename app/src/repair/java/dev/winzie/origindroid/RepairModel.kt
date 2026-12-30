@@ -18,7 +18,7 @@ import java.nio.channels.FileChannel
 
 internal data class RepairState(
     val message: String = "Select your original X100 China ZIP. The first check is offline.",
-    val ready: Boolean = false, val busy: Boolean = false, val finishing: Boolean = false,
+    val offer: Offer? = null, val busy: Boolean = false, val finishing: Boolean = false,
     val complete: Boolean = false
 )
 
@@ -36,20 +36,21 @@ class RepairModel(private val app: Application) : AndroidViewModel(app) {
     fun choose(uri: Uri) {
         if (state.value.busy) return
         selected = uri
-        run(uri, false)
+        run(uri, null)
     }
 
     fun start() {
-        if (!state.value.ready || state.value.busy) return
-        selected?.let { run(it, true) }
+        val approved = state.value.offer ?: return
+        if (state.value.busy) return
+        selected?.let { run(it, approved) }
     }
 
     fun cancel() {
         if (!state.value.finishing) job?.cancel()
     }
 
-    private fun run(uri: Uri, repair: Boolean) {
-        state.value = RepairState("Checking the local vendor operation…", busy = true)
+    private fun run(uri: Uri, approved: Offer?) {
+        state.value = RepairState("Checking the X100 manifest…", busy = true)
         job = viewModelScope.launch(Dispatchers.IO) {
             val progress: (String) -> Unit = { message ->
                 ensureActive()
@@ -60,23 +61,37 @@ class RepairModel(private val app: Application) : AndroidViewModel(app) {
                 readOnly(uri) { source ->
                     // Revalidate on the actual descriptor used for copying. A
                     // provider can change its file after the initial preview.
-                    val plan = VivoRepair.inspect(source)
+                    val catalog = RepairScan.catalog(source)
                     ensureActive()
-                    if (!repair) {
-                        state.value = RepairState("X100 · Android 15\nThe vendor chunk at block 196608 differs from the manifest. Ready for repair.", ready = true)
+                    if (approved == null) {
+                        val offer = RepairScan.scan(source, catalog, progress)
+                        ensureActive()
+                        if (offer.failed.isEmpty()) {
+                            VivoRepair.verify(source, catalog, progress)
+                            state.value = RepairState("Your original ZIP already matches. Verified 5 of 5 Android images. No download or copy needed.", complete = true)
+                        } else {
+                            offer.requireDownloadable()
+                            state.value = RepairState(offer.summary, offer = offer)
+                        }
                         return@readOnly
                     }
+                    RepairScan.confirm(source, approved, catalog, progress)
                     val storage = StatFs(Environment.getExternalStorageDirectory().absolutePath)
-                    if (storage.availableBytes < plan.span.total + 256 * VivoRepair.MIB)
-                        throw RepairFailure("Free up at least 9 GiB on internal storage and choose the ZIP again.")
+                    if (storage.availableBytes < VivoRepair.TOTAL + approved.bytes + 128 * VivoRepair.MIB)
+                        throw RepairFailure("Keep at least 9 GiB free on internal storage and choose the ZIP again.")
                     val patch = File.createTempFile("x100-", ".part", app.cacheDir)
                     try {
-                        stage = "downloading the range from Vivo"
-                        VivoRepair.download(plan, patch, progress)
-                        progress("Replacement SHA-256 matches. Preparing a new ZIP…")
-                        stage = "saving the new ZIP"
-                        val name = savePending(uri, source, patch, plan, progress) {
-                            stage = "checking the saved ZIP"
+                        stage = "downloading the approved ranges from Vivo"
+                        VivoRepair.download(approved, patch, progress)
+                        progress("Replacements match. Checking the combined ZIP…")
+                        stage = "checking the combined ZIP"
+                        val name = patch.inputStream().use { input ->
+                            RepairedView(source, input.channel, approved.spans).use { candidate ->
+                                VivoRepair.verify(candidate, catalog, progress)
+                                ensureActive()
+                                stage = "saving the new ZIP"
+                                savePending(uri, candidate, progress) { stage = "checking the saved ZIP" }
+                            }
                         }
                         state.value = RepairState("ZIP SHA-256 matches the reference.\nVerified 5 of 5 Android images.\n\nDownloads/OriginDroid/$name", complete = true)
                     } finally {
@@ -97,7 +112,7 @@ class RepairModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** Own only the newly inserted pending row. Never request source write access. */
-    private fun savePending(sourceUri: Uri, source: FileChannel, patch: File, plan: Proposal,
+    private fun savePending(sourceUri: Uri, source: FileChannel,
                             progress: (String) -> Unit, beforeVerify: () -> Unit): String {
         val name = "OriginDroid-PD2309-${System.currentTimeMillis()}.zip"
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -113,11 +128,11 @@ class RepairModel(private val app: Application) : AndroidViewModel(app) {
         try {
             val fd = resolver.openFileDescriptor(dest, "w") ?: throw IOException()
             ParcelFileDescriptor.AutoCloseOutputStream(fd).use { output ->
-                patch.inputStream().use { part -> VivoRepair.copy(plan.span, source, part.channel, output, progress) }
+                VivoRepair.copy(source, output, progress)
                 output.getFD().sync()
             }
             beforeVerify()
-            readOnly(dest) { file -> VivoRepair.verify(file, plan, progress) }
+            readOnly(dest) { file -> VivoRepair.checkZip(file, VivoRepair.TOTAL, VivoRepair.REFERENCE, progress) }
             progress("Publishing the verified copy…")
             state.value = state.value.copy(finishing = true)
             val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }

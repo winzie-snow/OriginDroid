@@ -4,15 +4,15 @@ OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo Origin
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
-## X100 ZIP repair in OriginDroid Test 0.10
+## X100 ZIP repair in OriginDroid Test 0.11
 
-The [0.9 phone check](HANDOFF.md#010--repair-the-known-x100-vendor-range) found a repeatable input mismatch in the X100 China ZIP. **Keep your original and the working 0.5 install.** This optional test uses its own app storage and requires no companion app.
+The [0.10 phone test](HANDOFF.md#011--scan-all-x100-partitions-before-repair) confirmed the replacement for one vendor chunk. The resulting ZIP still differed from the reference. Keep the original ZIP and the working 0.5 installation. The 0.11 repair APK has its own storage and needs no .vrom.
 
-1. Allow 9 GiB of free internal storage. Install the APK from the `OriginDroid-repair` artifact and tap **Choose X100 ZIP**. This step runs offline.
-2. If the exact mismatch is present, tap **Download 26.4 MiB & repair**. Keep the app open for several minutes. This is the only action that contacts Vivo. No file is uploaded.
-3. On success, the new ZIP appears under **Downloads/OriginDroid** after a complete ZIP hash check and five image checks. On failure, keep the original and report the final message. Do not flash or install the ZIP.
+1. Allow 9 GiB of free internal storage. Install the APK from the `OriginDroid-repair` artifact. Tap **Choose X100 ZIP** and select the original X100 China 15.1.21.3 ZIP. Leave the app open for the offline scan.
+2. Review the mismatch count, affected chunks and total size. Only **Download … & repair** contacts Vivo. It requests the listed total from the same ZIP, up to 256 MiB. No files are uploaded. The previous temporary replacement was discarded, so the total may include that chunk again.
+3. Wait for the final message. The app checks the five Android images, the payload CRC and the complete ZIP. It saves a new copy under **Downloads/OriginDroid** only if all checks pass and the saved file also matches the reference. If the scan or repair stops, send the final message. Never flash this ZIP.
 
-This build combines the in-app reader with a range request to a fixed Vivo URL. It excludes the guest engine. The regular guest build has no internet permission. A matching checksum is evidence of agreement with the reference and the manifest, not proof of authenticity or boot support.
+The repair build excludes the guest engine. The ordinary guest build has no internet permission. Even a complete match cannot establish authenticity or boot support.
 
 ## Try it on the phone
 
