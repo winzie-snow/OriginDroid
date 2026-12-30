@@ -69,17 +69,22 @@ internal object Inventory {
             "Manifest changed during the check. Select a stable local copy.")
     }
 
+    internal fun verifiedX100(file: FileChannel, progress: (String) -> Unit): OtaLayout {
+        layout(file.size() == X100Package.SIZE, "Choose the repaired X100 ZIP from Downloads/OriginDroid.")
+        val e = inspectSeekable(file)?.evidence ?: throw LayoutError("X100 manifest unavailable")
+        layout(e.build == X100Package.BUILD && e.layout != null, "X100 manifest unavailable")
+        val payload = e.payload ?: throw LayoutError("Expected a stored X100 payload")
+        val proof = e.manifestProof ?: throw LayoutError("Missing X100 manifest digest")
+        checkReference(file, X100Package.SIZE, X100Package.SHA256, payload.start, proof, progress)
+        return requireNotNull(e.layout)
+    }
+
     fun inspect(file: FileChannel, scratch: File, progress: (String) -> Unit): List<String> {
         return try {
             if (file.size() >= 4 && RawImage(file).read(0, 4).le32(0) == 0x04034b50L) {
-                layout(file.size() == X100Package.SIZE, "Choose the repaired X100 ZIP from Downloads/OriginDroid.")
-                val e = inspectSeekable(file)?.evidence ?: throw LayoutError("X100 manifest unavailable")
-                layout(e.build == X100Package.BUILD && e.layout != null, "X100 manifest unavailable")
-                val payload = e.payload ?: throw LayoutError("Expected a stored X100 payload")
-                val proof = e.manifestProof ?: throw LayoutError("Missing X100 manifest digest")
-                checkReference(file, X100Package.SIZE, X100Package.SHA256, payload.start, proof, progress)
+                val ota = verifiedX100(file, progress)
                 listOf("PD2309 · Android 15 · ZIP matches reference") +
-                    fromPayload(file, requireNotNull(e.layout), scratch, progress) + FOOTER
+                    fromPayload(file, ota, scratch, progress) + FOOTER
             } else {
                 progress("Reading system image…")
                 val raw = RawImage(file, moduleScan = true) { progress("Reading system image…") }

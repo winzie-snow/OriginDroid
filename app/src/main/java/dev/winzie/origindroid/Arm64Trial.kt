@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.winzie.origindroid
+
+import java.io.File
+import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.CancellationException
+import java.util.concurrent.TimeUnit
+
+internal enum class TrialStep(val label: String, val argv: List<String>) {
+    LINK("linker64", listOf(LINKER, "--help")),
+    LIST("linker64 --list", listOf(LINKER, "--list", TOYBOX)),
+    READ("Toybox sha256sum", listOf(TOYBOX, "sha256sum", ART_FILE))
+}
+
+internal class TrialResult(val exit: Int, val text: String) {
+    // Never include raw process output, host paths, addresses or document names.
+    fun hint(): String {
+        val library = Regex("""\blib[A-Za-z0-9_+.-]{1,100}\.so\b""").findAll(text)
+            .map { it.value }.distinct().take(3).joinToString(", ")
+        val detail = when {
+            "cannot locate symbol" in text -> "unresolved symbol"
+            "not found" in text -> "file or library not found"
+            "Permission denied" in text -> "permission denied"
+            "CANNOT LINK EXECUTABLE" in text -> "linker error"
+            "No such file" in text -> "missing file"
+            "Unknown command" in text -> "applet unavailable"
+            exit == 134 -> "possible SIGABRT"
+            exit == 139 -> "possible SIGSEGV"
+            exit == 159 -> "possible SIGSYS"
+            exit == 65 -> "check interpreter path"
+            exit == 68 || exit == 69 -> "check ELF mapping"
+            exit == 88 -> "check syscall filter setup"
+            exit == 92 -> "check the loader's usercopy probe"
+            else -> "unexpected result"
+        }
+        return "exit $exit · $detail" + if (library.isEmpty()) "" else " · $library"
+    }
+}
+
+internal object Arm64Trial {
+    private const val OUTPUT_LIMIT = 65536L
+
+    internal fun assess(guest: TrialRoot, report: MutableList<String>, run: (TrialStep) -> TrialResult) {
+        for (step in TrialStep.entries) {
+            if (step == TrialStep.LIST && guest.incomplete != null)
+                throw LayoutError("Toybox preparation · ${guest.incomplete}")
+            val result = run(step)
+            layout(result.exit == 0, "${step.label} · ${result.hint()}")
+            when (step) {
+                TrialStep.LINK -> {
+                    layout(result.text.lineSequence().any { it.startsWith("Usage: ") && "[--list] PROGRAM" in it },
+                        "linker64 exited 0 without the expected help output")
+                    report += "linker64 · exit 0 · Android linker help confirmed"
+                }
+                TrialStep.LIST -> {
+                    val matches = result.text.lineSequence().map { it.trim().split(Regex("\\s+")) }.any {
+                        it.size >= 3 && it[0] == "libc.so" && it[1] == "=>" && it[2] == "$BIONIC/libc.so"
+                    }
+                    layout(matches, "linker64 --list exited 0 without resolving the staged libc.so")
+                    report += "linker64 --list · exit 0 · libc.so resolved in the runtime APEX"
+                }
+                TrialStep.READ -> {
+                    val fields = result.text.trim().split(Regex("\\s+"))
+                    layout(fields.size == 2 && fields[1] == ART_FILE && fields[0] == guest.artHash,
+                        "Toybox exited 0 without a matching libart.so SHA-256")
+                    report += "Toybox sha256sum · exit 0 · libart.so SHA-256 matches OriginDroid"
+                    report += "ARM64 file test passed"
+                }
+            }
+        }
+    }
+
+    // Use the installed engine as a normal same-UID child. Never use a shell
+    // or a caller-supplied program, bind, library search path or argument.
+    internal fun command(tool: File, guest: TrialRoot, step: TrialStep): ProcessBuilder {
+        val args = listOf(tool.absolutePath, "-r", guest.root.absolutePath, "--host-user", "--") + step.argv
+        return ProcessBuilder(args).directory(guest.root).apply {
+            environment().apply {
+                clear()
+                put("PATH", "/system/bin")
+                put("ANDROID_ROOT", "/system")
+                put("ANDROID_RUNTIME_ROOT", "/apex/com.android.runtime")
+                put("ANDROID_ART_ROOT", "/apex/com.android.art")
+                put("LD_LIBRARY_PATH", "$BIONIC:/system/lib64")
+            }
+        }
+    }
+
+    private fun invoke(tool: File, work: File, guest: TrialRoot, step: TrialStep,
+                       progress: (String) -> Unit): TrialResult {
+        val status = "Running ${step.label}…"
+        progress(status)
+        val out = File.createTempFile("stdout-", ".tmp", work)
+        val err = File.createTempFile("stderr-", ".tmp", work)
+        val child = try {
+            command(tool, guest, step).redirectOutput(out).redirectError(err).start()
+        } catch (_: IOException) {
+            throw LayoutError("${step.label} · unable to start the packaged loader")
+        }
+        try {
+            child.outputStream.close()
+            val start = System.nanoTime()
+            while (!child.waitFor(100, TimeUnit.MILLISECONDS)) {
+                progress(status)
+                layout(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(20), "${step.label} timed out")
+                layout(out.length() + err.length() <= OUTPUT_LIMIT, "${step.label} output limit")
+            }
+            layout(out.length() + err.length() <= OUTPUT_LIMIT, "${step.label} output limit")
+            val exit = child.exitValue()
+            return TrialResult(exit, if (exit == 0) out.readText() else err.readText() + "\n" + out.readText())
+        } finally {
+            if (child.isAlive) {
+                child.destroyForcibly()
+                child.waitFor(2, TimeUnit.SECONDS)
+            }
+            out.delete()
+            err.delete()
+        }
+    }
+
+    // Walk only our dedicated scratch tree. Never follow symlinks on cleanup,
+    // including leftovers from a process killed during the previous trial.
+    private fun clear(dir: File) {
+        val path = dir.toPath()
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return
+        Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                Files.delete(file)
+                return FileVisitResult.CONTINUE
+            }
+            override fun postVisitDirectory(dir: Path, error: IOException?): FileVisitResult {
+                if (error != null) throw error
+                Files.delete(dir)
+                return FileVisitResult.CONTINUE
+            }
+        })
+    }
+
+    @Synchronized
+    internal fun <T> inWorkspace(base: File, block: (File) -> T): T {
+        val work = File(base, "od-arm64-trial")
+        clear(work)
+        layout(work.mkdir(), "Cannot create private trial space")
+        return try { block(work) } finally { clear(work) }
+    }
+
+    fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
+            progress: (String) -> Unit): List<String> {
+        val report = mutableListOf("OriginDroid 0.15 · Android 15 ARM64 file test")
+        try {
+            val tool = File(libDir, "libtawcroot.so")
+            layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
+            inWorkspace(base) { work ->
+                val guest = TrialImages.prepare(source, file, work, report, progress)
+                assess(guest, report) { step -> invoke(tool, work, guest, step, progress) }
+            }
+            report += "Temporary test files removed"
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: LayoutError) {
+            report += "Stopped · ${e.message}"
+        } catch (_: java.util.zip.ZipException) {
+            report += "Stopped · invalid ZIP data or CRC"
+        } catch (_: IOException) {
+            report += "Stopped · local file or scratch storage error"
+        } catch (_: LinkageError) {
+            report += "Stopped · image decoder unavailable"
+        } catch (_: RuntimeException) {
+            report += "Stopped · unsupported image or process setup"
+        }
+        return report + "No init, Android services or launcher started. This test cannot confirm a boot."
+    }
+}

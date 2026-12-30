@@ -39,6 +39,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<GuestModel>()
@@ -93,7 +94,7 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test14")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test15")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
@@ -136,8 +137,9 @@ private fun App(model: GuestModel) {
         }
     }
 
-    fun checkImages(document: Uri, inventory: Boolean = false) {
+    fun checkImages(document: Uri, inventory: Boolean = false, trial: TrialSource? = null) {
         if (busy) return
+        if (trial != null && (guest.active || guest.stage == Stage.IMPORTING)) return
         val original = firmware ?: return
         busy = true
         checkStatus.value = "Reading the selected file…"
@@ -148,11 +150,21 @@ private fun App(model: GuestModel) {
                         ensureActive()
                         checkStatus.value = message
                     }
-                    if (!inventory) inspect(context, document, show)
+                    if (!inventory && trial == null) inspect(context, document, show)
                     else {
                         val fd = requireNotNull(context.contentResolver.openFileDescriptor(document, "r"))
-                        val lines = ParcelFileDescriptor.AutoCloseInputStream(fd).use {
-                            Inventory.inspect(it.channel, context.cacheDir, show)
+                        val lines = ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
+                            when {
+                                trial == null -> Inventory.inspect(input.channel, context.cacheDir, show)
+                                original.preview.trialSource != trial ||
+                                    context.packageName != "dev.winzie.origindroid.runtime.test15" ||
+                                    android.system.Os.getuid() != android.system.Os.geteuid() ||
+                                    android.system.Os.getuid() % 100000 !in 10000..19999 ||
+                                    !android.os.Process.is64Bit() || "arm64-v8a" !in Build.SUPPORTED_64_BIT_ABIS ->
+                                    listOf("Stopped · this test requires the ordinary ARM64 app identity.")
+                                else -> Arm64Trial.run(input.channel, context.noBackupFilesDir, trial,
+                                    File(context.applicationInfo.nativeLibraryDir), show)
+                            }
                         }
                         original.copy(preview = original.preview.copy(details = lines))
                     }
@@ -208,7 +220,7 @@ private fun App(model: GuestModel) {
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
         NavigationBar {
             tabs.forEachIndexed { i, label ->
-                NavigationBarItem(selected = tab == i, onClick = { tab = i },
+                NavigationBarItem(selected = tab == i, onClick = { tab = i }, enabled = checkJob == null || i == tab,
                     label = { Text(label) }, icon = { Icon(painterResource(icons[i]), null) })
             }
         }
@@ -243,16 +255,23 @@ private fun App(model: GuestModel) {
                     1 -> {
                         item {
                             Panel("Inspect a local file") {
-                                Text("Choose the repaired ZIP in Downloads/OriginDroid or a local generic system.img. Inspection stays offline.")
+                                Text("Choose the repaired X100 ZIP or the Android 15 QPR2 ARM64 AOSP ZIP. Selecting a file only previews it.")
                                 Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Choose firmware file") }
                                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 if (checkJob != null) {
                                     Text(status)
                                     TextButton(onClick = { checkJob?.cancel() }) { Text("Cancel check") }
                                 } else if (selected != null) {
+                                    firmware?.preview?.trialSource?.let { source ->
+                                        val available = !guest.active && guest.stage != Stage.IMPORTING
+                                        Text("Run linker64 and Toybox from the verified ZIP under this app’s permissions. They check a temporary copy of libart.so. No Android services start. Allow 10 GB free and keep the app open.")
+                                        if (!available) Text("Finish importing or stop Android 13 first.")
+                                        Button(onClick = { selected?.let { checkImages(it, trial = source) } },
+                                            enabled = !busy && available) { Text("Run ARM64 test") }
+                                    }
                                     if (firmware?.preview?.canListFiles == true) {
-                                        Text("Check ARM64 startup files and prepare the ART and runtime modules offline. Allow 10 GB free for the X100 ZIP. Keep the app open.")
-                                        Button(onClick = { selected?.let { checkImages(it, inventory = true) } }, enabled = !busy) {
+                                        Text("Check startup files offline without running them. Raw system.img files support inspection only.")
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, inventory = true) } }, enabled = !busy) {
                                             Text("Check Android runtime")
                                         }
                                     }

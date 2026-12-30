@@ -121,15 +121,30 @@ internal class ApexReader(private val scratch: File, private val verified: Boole
         return requireNotNull(version)
     }
 
+    // Keep the image channel alive only during the caller's read. Both the
+    // inspector and the native trial use exactly the same checked staging path.
+    fun <T> withModule(tree: ImageTree, file: DiskNode, module: String, capex: Boolean,
+                       read: (ImageTree, Long) -> T): T {
+        layout(module in setOf("com.android.art", "com.android.runtime") &&
+            file.regular && file.size in 256..LIMIT, "Unsupported module file")
+        fun payload(input: InputStream, expected: Long?): T = temporary { image ->
+            val version = stage(input, "apex_payload.img", module, image)
+            layout(expected == null || expected == version, "Inner and outer module versions differ")
+            val source = RawImage(image, moduleScan = true) { progress("Checking $module files…") }
+            read(ImageTree.open(source, verified), version)
+        }
+        val input = GuestInput(tree, file)
+        if (!capex) return payload(input, null)
+        return temporary { inner ->
+            val outerVersion = stage(input, "original_apex", module, inner)
+            payload(Channels.newInputStream(inner), outerVersion)
+        }
+    }
+
     fun probe(tree: ImageTree, file: DiskNode, module: String, capex: Boolean): List<String> {
         try {
-            layout(module in setOf("com.android.art", "com.android.runtime") &&
-                file.regular && file.size in 256..LIMIT, "Unsupported module file")
-            val input = GuestInput(tree, file)
-            if (!capex) return payload(input, module, null)
-            return temporary { inner ->
-                val outerVersion = stage(input, "original_apex", module, inner)
-                payload(Channels.newInputStream(inner), module, outerVersion)
+            return withModule(tree, file, module, capex) { image, version ->
+                describe(image, module, version)
             }
         } catch (e: CancellationException) {
             throw e
@@ -146,10 +161,7 @@ internal class ApexReader(private val scratch: File, private val verified: Boole
         }
     }
 
-    private fun payload(input: InputStream, module: String, expected: Long?): List<String> = temporary { image ->
-        val version = stage(input, "apex_payload.img", module, image)
-        layout(expected == null || expected == version, "Inner and outer module versions differ")
-        val tree = ImageTree.open(RawImage(image) { progress("Checking $module files…") }, verified)
+    private fun describe(tree: ImageTree, module: String, version: Long): List<String> {
         val results = mutableListOf("$module · version $version · ${tree.format} · payload CRC matches")
         val paths = if (module == "com.android.runtime")
             listOf("bin/linker64", "lib64/bionic/libc.so", "lib64/bionic/libm.so", "lib64/bionic/libdl.so")
@@ -171,6 +183,6 @@ internal class ApexReader(private val scratch: File, private val verified: Boole
             }
             results += "  $path · $kind"
         }
-        results
+        return results
     }
 }

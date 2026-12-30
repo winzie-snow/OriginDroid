@@ -76,7 +76,7 @@ private fun Directory.members(): Map<String, Member> {
         val extra = pos + 46 + length
         val stop = extra + buf.u16(pos + 30)
         buf.position(stop + buf.u16(pos + 32))
-        if (name.substringAfterLast('/') != "payload.bin" && !name.endsWith(METADATA) &&
+        if (name.substringAfterLast('/') !in setOf("payload.bin", "system.img", "vendor.img", "manifest.json") && !name.endsWith(METADATA) &&
             !name.endsWith("$METADATA.pb")) return@repeat
         require(buf.u16(pos + 8) and 1 == 0 && name !in files)
         var size = buf.u32(pos + 24)
@@ -154,7 +154,13 @@ internal fun inspectSeekable(file: FileChannel, progress: ((String) -> Unit)? = 
     val dir = file.directory()
     val members = dir.members()
     val candidates = members.values.filter { it.name.substringAfterLast('/') == "payload.bin" }
-    if (candidates.isEmpty()) return null
+    if (candidates.isEmpty()) {
+        if (members.keys.any { it.substringAfterLast('/') in setOf("vendor.img", "manifest.json") }) return null
+        val system = members.values.singleOrNull { it.name.substringAfterLast('/') == "system.img" }
+            ?: return null
+        if (system.size !in 2048..MAX_IMAGE) return null
+        return Inspection(GSI_ZIP, true, listOf("Contains system.img. Only the original Android 15 QPR2 ARM64 AOSP ZIP ending in 61d23231.zip can pass the native test. Its hash has not been checked yet."))
+    }
     if (candidates.size != 1) return Inspection("ZIP package", false, listOf("Multiple payloads. Target unknown."))
     val payload = candidates.single()
     val key = payload.name.removeSuffix("payload.bin") + METADATA

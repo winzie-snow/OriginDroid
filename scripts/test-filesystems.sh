@@ -19,9 +19,9 @@ mke2fs -q -t ext4 -b 4096 -d "$src" -F "$dir/system.ext4" 8192
 # The generated header bytes are data for the inspector, never executable.
 export FIX_DIR="$dir"
 mkdir -p "$dir/runtime/"{bin,lib64/bionic} "$dir/art/"{lib64,bin,javalib} \
-    "$dir/modules/system/"{apex,bin,etc/init/hw} "$dir/modules/etc/vintf"
+    "$dir/modules/system/"{apex,bin,lib64,etc/init/hw} "$dir/modules/etc/vintf"
 python3 - <<'PY'
-import os,random
+import os,random,struct
 from pathlib import Path
 base=Path(os.environ["FIX_DIR"])
 header = b'\x7fELF\x02\x01\x01' + bytes(9) + b'\x03\0\xb7\0' + bytes(44)
@@ -30,6 +30,34 @@ for path in ["runtime/bin/linker64", "runtime/lib64/bionic/libc.so", "runtime/li
              "modules/system/bin/app_process64", "modules/system/bin/init", "modules/system/bin/servicemanager",
              "modules/system/bin/surfaceflinger"]:
     (base/path).write_bytes(header + (path.encode() + b'\0'*46)*2200)
+# Program headers and a dynamic table containing a transitive dependency.
+# There are no machine instructions in these generated ELF test records.
+def record(path, deps=(), interp=b""):
+    buf=bytearray(4096)
+    buf[:len(header)]=header
+    struct.pack_into("<IQQ",buf,20,1,0x2400,64)
+    struct.pack_into("<HHH",buf,52,64,56,3 if interp else 2)
+    def ph(i,t,flags,off,size):
+        struct.pack_into("<II6Q",buf,64+56*i,t,flags,off,0x2000+off,0,size,size,8)
+    ph(0,1,5,0,len(buf))
+    ph(1,2,4,256,16*(len(deps)+3))
+    if interp:
+        ph(2,3,4,768,len(interp)+1)
+        buf[768:768+len(interp)]=interp
+    strings=b"\0"
+    for i,name in enumerate(deps):
+        struct.pack_into("<QQ",buf,256+16*i,1,len(strings))
+        strings+=name.encode()+b"\0"
+    struct.pack_into("<4Q",buf,256+16*len(deps),5,0x2200,10,len(strings))
+    buf[512:512+len(strings)]=strings
+    (base/path).write_bytes(buf + (path.encode()+bytes(32))*2400)
+record("modules/system/bin/toybox",["libc.so","libone.so"],b"/system/bin/linker64")
+record("modules/system/lib64/libone.so",["libtwo.so"])
+record("modules/system/lib64/libtwo.so",["libone.so","libm.so"])
+record("runtime/bin/linker64")
+for name in ("libc","libdl","libm"):
+    record("runtime/lib64/bionic/"+name+".so")
+record("art/lib64/libart.so",["libc.so"])
 (base/"art/javalib/core-oj.jar").write_bytes(b"sample")
 props = "ro.zygote=zygote64\nro.build.version.sdk=35\n" + "unknown=PRIVATE_FIXTURE\n"*3300
 (base/"modules/system/build.prop").write_text(props)
