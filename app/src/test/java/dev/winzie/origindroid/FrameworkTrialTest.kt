@@ -78,19 +78,54 @@ class FrameworkTrialTest {
         }
     }
 
+    @Test fun isolatedGraphicsLookupNeedsItsOwnCleanResultAndNoBinderOrJava() {
+        val guest = TrialRoot(folder.newFolder(), "", null)
+        val tool = folder.newFile()
+        val probe = FrameworkTrial.graphicsCommand(tool, guest)
+        assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
+            listOf(BINDER_PROBE, "check-graphics"), probe.command())
+        assertFalse(probe.command().any { "binderfs" in it || it == APP_PROCESS })
+        assertFalse(probe.environment().keys.any { it.startsWith("LD_") || it == "BOOTCLASSPATH" })
+        val ok = "OD28_GRAPHICS\n"
+        FrameworkTrial.verifyGraphics(TrialResult(0, ok))
+        for (bad in listOf(TrialResult(0, "", ok), TrialResult(0, ok + ok), TrialResult(0, "OD24_ENTER"),
+            TrialResult(134, ok), TrialResult(0, ok, "using default configuration instead"))) {
+            assertThrows(LayoutError::class.java) { FrameworkTrial.verifyGraphics(bad) }
+        }
+        for ((code, label) in listOf(40 to "libandroid.so", 41 to "AHardwareBuffer_fromHardwareBuffer",
+            42 to "AHardwareBuffer_toHardwareBuffer", 43 to "ANativeWindow_fromSurface")) {
+            val error = assertThrows(LayoutError::class.java) {
+                FrameworkTrial.verifyGraphics(TrialResult(code, "", "/data/user/PRIVATE/file"))
+            }
+            assertTrue(label in error.message.orEmpty())
+            assertFalse("PRIVATE" in error.message.orEmpty())
+        }
+        assertThrows(LayoutError::class.java) { FrameworkTrial.verify(nonce, TrialResult(0, ok), mutableListOf()) }
+    }
+
     @Test fun requiresRealJavaStagesFreshParcelAndManagerReply() {
-        val ok = "OD24_ENTER\nOD24_FRAMEWORK\nOD24_PARCEL\nOD24_OK ${nonce.reversed()} android.os.IServiceManager\n"
+        val ok = "OD24_ENTER\nOD24_MAPPINGS\nOD24_TRACE\nOD24_FRAMEWORK\nOD24_PARCEL\n" +
+            "OD24_OK ${nonce.reversed()} android.os.IServiceManager\n"
         val report = mutableListOf<String>()
         FrameworkTrial.verify(nonce, TrialResult(0, ok), report)
         assertTrue(report.last().startsWith("Framework test passed"))
+        assertTrue(report.any { "libandroid.so" in it } && report.any { "Trace.isEnabled()" in it })
         assertFalse(report.any { nonce in it || nonce.reversed() in it })
         for (bad in listOf(TrialResult(134, ok), TrialResult(0, "", ok), TrialResult(0, ok + ok),
+            TrialResult(0, ok.replace("OD24_MAPPINGS\n", "")), TrialResult(0, ok.replace("OD24_TRACE\n", "")),
+            TrialResult(0, ok.replace("OD24_MAPPINGS\nOD24_TRACE", "OD24_TRACE\nOD24_MAPPINGS")),
             TrialResult(0, ok.replace("IServiceManager", "IFoo")), TrialResult(0, ok.replace(nonce.reversed(), nonce)),
             TrialResult(0, ok.replace("OD24_PARCEL\n", "")), TrialResult(0, ok, "using default configuration instead"))) {
             val failed = mutableListOf<String>()
             assertThrows(LayoutError::class.java) { FrameworkTrial.verify(nonce, bad, failed) }
             assertFalse(failed.any { "passed" in it })
         }
+        val partial = mutableListOf<String>()
+        val stop = assertThrows(LayoutError::class.java) {
+            FrameworkTrial.verify(nonce, TrialResult(134, ok.substringBefore("OD24_TRACE")), partial)
+        }
+        assertTrue("Trace.isEnabled()" in stop.message.orEmpty())
+        assertTrue("libandroid.so" in partial.last())
     }
 
     @Test fun privatePropertyReaderCanWalkAllSiblingAndParentLinks() {
@@ -169,9 +204,27 @@ class FrameworkTrialTest {
         }
     }
 
+    @Test fun reuseLinkedGraphicsLibraryAndRejectSymlinksOrWrongAbiEvenWithExtensionCopy() {
+        withFramework("graphics-linked.erofs") { framework, root, lines ->
+            framework.nativeFiles()
+            assertTrue(lines.any { "libandroid.so" in it && "already linked" in it })
+            assertTrue(File(root, "/system/lib64/libgraphics_fixture.so").isFile)
+        }
+        for ((variant, cause) in listOf("symlink" to "Missing regular guest file", "wrong-abi" to "Expected an ARM64")) {
+            withFramework("graphics-$variant.erofs") { framework, root, lines ->
+                val error = assertThrows(LayoutError::class.java) { framework.nativeFiles() }
+                assertTrue(cause in error.message.orEmpty() && "libandroid.so" in error.message.orEmpty())
+                assertFalse(File(root, "/system_ext/lib64/libandroid.so").exists())
+                assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
+                assertFalse(lines.any { it.startsWith("HWUI · ") })
+            }
+        }
+    }
+
     @Test fun stageVerifiedModulesExtensionAndBootJarsOnBothFilesystems() {
         for (format in listOf("erofs", "ext4")) {
             withFramework("modules.$format") { framework, root, lines ->
+                assertFalse(File(root, "/system/lib64/libandroid.so").exists())
                 framework.nativeFiles()
                 assertTrue("libandroid_runtime.so needs android.hardware.camera.device@3.2.so" in lines)
                 assertEquals(listOf("libgui.so · DT_NEEDED #7 · 31 bytes · android.hidl.token@1.0-utils.so",
@@ -179,8 +232,10 @@ class FrameworkTrialTest {
                 assertTrue(lines.indexOf(checked) > lines.indexOf(request))
                 assertFalse(File(root, "/system/lib64/libstagefright_bufferpool@2.0.so").exists())
                 assertTrue(lines.any { it.startsWith("app_process64 · ") && it.endsWith("6 versioned") })
+                assertTrue(lines.any { "libandroid.so" in it && "2 additional libraries" in it })
                 assertEquals(jars, framework.bootJars())
                 for (name in jars + listOf(APP_PROCESS, "/system_ext/lib64/libfixture_ext.so",
+                    "/system/lib64/libandroid.so", "/system/lib64/libgraphics_fixture.so",
                     "/system/lib64/android.hardware.camera.device@3.2.so",
                     "/system/lib64/android.hardware.camera.common@1.0.so",
                     "/system/lib64/libgui.so", "/system/lib64/android.hidl.token@1.0-utils.so",

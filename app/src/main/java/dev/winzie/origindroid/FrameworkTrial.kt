@@ -93,12 +93,38 @@ internal object FrameworkTrial {
         layout(FRAMEWORK in paths, "Framework class path missing framework.jar")
     }
 
+    private fun launcher(tool: File, guest: TrialRoot) =
+        mutableListOf(tool.absolutePath, "-r", guest.root.absolutePath, "--host-user",
+            "-b", "/dev/urandom:/dev/urandom:ro", "-b",
+            File(guest.root, APP_CONFIG).absolutePath + ":/linkerconfig:ro")
+
+    fun graphicsCommand(tool: File, guest: TrialRoot): ProcessBuilder {
+        val args = launcher(tool, guest) + listOf("--", BINDER_PROBE, "check-graphics")
+        return ProcessBuilder(args).directory(guest.root).apply {
+            ArtTrial.environment(environment(), "")
+        }
+    }
+
+    // This separate process can diagnose a bad dlopen before Java starts.
+    // Its result cannot prove that JNI registration worked in app_process64.
+    fun verifyGraphics(result: TrialResult) {
+        layout(!result.configRejected(), "Guest linker configuration rejected")
+        val error = when (result.exit) {
+            40 -> "libandroid.so could not open · ${result.hint()}"
+            41 -> "Missing AHardwareBuffer_fromHardwareBuffer"
+            42 -> "Missing AHardwareBuffer_toHardwareBuffer"
+            43 -> "Missing ANativeWindow_fromSurface"
+            else -> result.hint()
+        }
+        layout(result.exit == 0, error)
+        layout(result.text.lines().filter { it.startsWith("OD28_") } == listOf("OD28_GRAPHICS"),
+            "Missing or unexpected graphics evidence")
+    }
+
     // No zygote flags, init scripts, user commands or shell.
     fun command(tool: File, guest: TrialRoot, session: File? = null, jars: List<String> = emptyList(),
                 nonce: String = ""): ProcessBuilder {
-        val args = mutableListOf(tool.absolutePath, "-r", guest.root.absolutePath, "--host-user",
-            "-b", "/dev/urandom:/dev/urandom:ro", "-b",
-            File(guest.root, APP_CONFIG).absolutePath + ":/linkerconfig:ro")
+        val args = launcher(tool, guest)
         val cp = jars.joinToString(":")
         if (session == null) {
             require(nonce.isEmpty() && jars.isEmpty())
@@ -131,13 +157,14 @@ internal object FrameworkTrial {
     fun verify(nonce: String, result: TrialResult, report: MutableList<String>) {
         require(validNonce.matches(nonce))
         val markers = result.text.lines().filter { it.startsWith("OD24_") }
-        val expected = listOf("OD24_ENTER", "OD24_FRAMEWORK", "OD24_PARCEL",
+        val expected = listOf("OD24_ENTER", "OD24_MAPPINGS", "OD24_TRACE", "OD24_FRAMEWORK", "OD24_PARCEL",
             "OD24_OK ${nonce.reversed()} android.os.IServiceManager")
-        val stages = listOf("OriginFramework.main", "API 35 and ZygoteInit class", "Parcel round trip",
+        val stages = listOf("OriginFramework.main", "guest mappings including libandroid.so", "Trace.isEnabled()",
+            "API 35 and ZygoteInit class", "Parcel round trip",
             "Java service lookup and ping")
         var seen = 0
         while (seen < expected.size && markers.getOrNull(seen) == expected[seen]) seen++
-        for (i in 0 until minOf(3, seen)) report += "Framework · ${stages[i]} confirmed"
+        for (i in 0 until minOf(stages.lastIndex, seen)) report += "Framework · ${stages[i]} confirmed"
         val stage = stages.getOrNull(seen) ?: "process exit"
         layout(result.exit == 0, "app_process64 · $stage · ${result.hint()}")
         layout(!result.configRejected(), "app_process64 · linker configuration rejected")

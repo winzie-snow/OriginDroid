@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 from native_tools import stage
-from test_binder import smoke_binder
+from test_binder import smoke_binder, smoke_graphics
 from test_registry import build_policy, build_receiver, check_messages, smoke_registry
 
 source = Path(sys.argv[1] if len(sys.argv) > 1 else "third_party/wayondroid")
@@ -42,8 +42,9 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run(flags + ["-ffreestanding", "-fno-strict-aliasing", "-Wframe-larger-than=1024",
                                 "-c", engine / f"src/{unit}.c", "-o", root / f"{unit}.o"], check=True)
     binary = root / "check-fd"
-    subprocess.run(flags + ["tests/binder_descriptor.c", "-o", binary], check=True)
+    subprocess.run(flags + ["tests/binder_descriptor.c", "-ldl", "-o", binary], check=True)
     subprocess.run([binary], check=True, timeout=10)
+    smoke_graphics(root)
     subprocess.run(flags + ["tests/guest_fd.c", engine / "src/strings.c", engine / "src/dirent_filter.c",
                             "-o", binary], check=True)
     subprocess.run([binary, root], check=True, timeout=20)

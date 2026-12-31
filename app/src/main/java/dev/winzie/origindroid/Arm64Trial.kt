@@ -181,6 +181,24 @@ internal object Arm64Trial {
         }
     }
 
+    // Isolate loader diagnostics from the manager and app_process64. A failed
+    // symbol check is advisory. Process limits and cancellation still apply.
+    private fun checkGraphics(tool: File, guest: TrialRoot, work: File, report: MutableList<String>,
+                              progress: (String) -> Unit) {
+        val diagnostics = ArtDiagnostics()
+        TrialLog.open(guest.root).use { log ->
+            val result = invoke(work, FrameworkTrial.graphicsCommand(tool, guest), "libandroid.so graphics lookup",
+                progress, log, diagnostics, 40)
+            try {
+                FrameworkTrial.verifyGraphics(result)
+                report += "Graphics lookup · libandroid.so opened · both AHardwareBuffer conversions and ANativeWindow_fromSurface resolved"
+            } catch (e: LayoutError) {
+                report += "Graphics lookup · ${e.message}"
+                report += diagnostics.failure(log != null)
+            }
+        }
+    }
+
     // Walk only our dedicated scratch tree. Never follow symlinks on cleanup,
     // including leftovers from a process killed during the previous trial.
     private fun clear(dir: File) {
@@ -214,7 +232,7 @@ internal object Arm64Trial {
         require(binder == null || probe != null)
         require(!framework || binder != null)
         val kind = if (framework) "framework" else if (binder != null) "Binder" else if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.27 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.28 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -250,6 +268,7 @@ internal object Arm64Trial {
                                     }
                                 }
                                 report += "app_process64 · framework, Binder and runtime libc.so resolved"
+                                checkGraphics(tool, guest, work, report, progress)
                                 files.bootJars()
                             } else emptyList()
                             trial.manager(linker, { pid, message -> stager.publishReady(pid, message, framework) },

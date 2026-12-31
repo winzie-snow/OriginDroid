@@ -23,6 +23,40 @@ def driver(binary, private, *options):
             proc.kill()
 
 
+def smoke_graphics(root):
+    """Run the actual lookup with disposable host libraries. No Android or GPU."""
+    folder = root / "graphics"
+    folder.mkdir()
+    probe = folder / "probe"
+    library = folder / "libandroid.so"
+    cc = ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2"]
+    subprocess.run(cc + ["guest-probe/binder_probe.c", "-ldl", "-o", probe], check=True)
+    symbols = ["AHardwareBuffer_fromHardwareBuffer", "AHardwareBuffer_toHardwareBuffer",
+               "ANativeWindow_fromSurface"]
+
+    def run(*args):
+        return subprocess.run([probe, "check-graphics", *args], timeout=5, capture_output=True,
+                              text=True, env={"LD_LIBRARY_PATH": str(folder)})
+
+    # A malformed ELF ensures dlopen fails even if a host library is installed.
+    library.write_bytes(b"invalid ELF")
+    failed = run()
+    assert failed.returncode == 40 and not failed.stdout and "open failed" in failed.stderr
+    for missing in [*symbols, None]:
+        # Calling any of the functions would crash the fixture.
+        code = "".join(f"void {s}(void) {{ __builtin_trap(); }}\n" for s in symbols if s != missing)
+        subprocess.run(cc + ["-shared", "-fPIC", "-x", "c", "-", "-o", library],
+                       input=code, text=True, check=True)
+        result = run()
+        if missing:
+            assert result.returncode == 41 + symbols.index(missing) and missing in result.stderr
+            assert not result.stdout
+        else:
+            assert result.returncode == 0 and result.stdout == "OD28_GRAPHICS\n"
+    assert run(str(library)).returncode == 10
+    print("Graphics dlopen, three missing exports and lookup-only success passed on synthetic libraries.")
+
+
 def smoke_binder(engine, loader, fs):
     work = fs.parent
     binder = work / "binderd"
@@ -33,7 +67,7 @@ def smoke_binder(engine, loader, fs):
     (fs / "dev/binder").symlink_to("binderfs/binder")
     cc = ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2"]
     subprocess.run(cc + ["-I", engine / "include", engine / "binderd/binderd.c", "-o", binder], check=True)
-    subprocess.run(cc + ["guest-probe/binder_probe.c", "-o", probe], check=True)
+    subprocess.run(cc + ["guest-probe/binder_probe.c", "-ldl", "-o", probe], check=True)
     probe.chmod(0o400)
     cmd = [loader, "-r", fs, "--host-user", "-b", str(private / "binderfs") + ":/dev/binderfs",
            "--", "/system/bin/origin-binder"]

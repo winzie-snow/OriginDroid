@@ -53,6 +53,7 @@ internal class ArtDiagnostics {
         val details = linkedMapOf<String, String>()
         val frames = linkedSetOf<String>()
         var firstFatal: String? = null
+        var fatalCause: String? = null
         var firstError: String? = null
         var firstAbort: String? = null
         var firstStderr: String? = null
@@ -60,7 +61,7 @@ internal class ArtDiagnostics {
             for (raw in value.lineSequence().take(128)) {
                 val line = raw.trim().take(4096)
                 if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line ||
-                    "OD23_" in line || "OD24_" in line) continue
+                    "OD23_" in line || "OD24_" in line || "OD28_" in line) continue
                 if (frameLine.containsMatchIn(line)) {
                     // An incidental JNI_CreateJavaVM in a backtrace is not
                     // evidence of a JNI violation. Keep only ART call names.
@@ -76,6 +77,7 @@ internal class ArtDiagnostics {
                 val safe = sanitize(line)
                 if (safe.isBlank() || safe in details) continue
                 val item = "$source · $safe"
+                if (abort && source == "F" && fatalCause == null) fatalCause = item
                 if (abort && firstAbort == null) firstAbort = item
                 when (source) {
                     "F" -> if (firstFatal == null) firstFatal = item
@@ -95,7 +97,7 @@ internal class ArtDiagnostics {
             clipped -> "$packets warning/error packets · sample capped"
             else -> "$packets warning/error packets"
         }
-        val selected = listOfNotNull(firstAbort, firstFatal, firstError, firstStderr).toMutableSet()
+        val selected = listOfNotNull(fatalCause, firstAbort, firstFatal, firstError, firstStderr).toMutableSet()
         selected += details.values.filterNot { it.startsWith("W · ") }.take(6)
         selected += details.values.filter { it.startsWith("W · ") }.takeLast(2)
         return buildList {
@@ -111,7 +113,7 @@ internal class ArtDiagnostics {
     private companion object {
         val fdMissing = Regex("""readlink\("/proc/self/fd/(\d{1,7})"\) failed: No such file or directory \[fd=\1\]""")
         val pathFallback = Regex("""warning: unable to get realpath for the library "/(?:apex|system|system_ext)/[A-Za-z0-9_+.@/-]+"\. Will use given path\.""")
-        val critical = Regex("""(?i)abort message|check failed|assertion .{0,128}failed|JNI DETECTED ERROR|LoadNativeLibrary failed|UnsatisfiedLinkError|NoClassDefFoundError|ExceptionInInitializerError|cannot locate symbol|dlopen failed|fatal error|FATAL EXCEPTION""")
+        val critical = Regex("""(?i)abort message|check failed|assertion .{0,128}failed|JNI DETECTED ERROR|LoadNativeLibrary failed|UnsatisfiedLinkError|NoClassDefFoundError|ExceptionInInitializerError|cannot locate symbol|failed to find required symbol|dlopen failed|fatal error|FATAL EXCEPTION""")
         val failureText = Regex("""(?i)Waited for servicemanager\.ready|Unknown class service_manager|no match for |avc: |SELinux: |failed|failure|exception|cannot |can't |could not |unable to |denied|not found|missing |invalid |unexpected |unknown option|unrecognized |not permitted|no such file|out of memory|no space|not accessible|not supported|not initialized|not available|error:|sigabrt|fatal signal|pending throwable|caused by:|aborting due to|JNI_ERR|in call to |no such method|no such field|no implementation found""")
         val sourceLocation = Regex("""\b[\w.-]{1,96}\.(?:cc|cpp|c|h|java):\d{1,7}\]""")
         val frameLine = Regex("""(?i)(?:native:\s*)?#\d{1,3}\s+(?:pc\b|0x)|\bnative:\s+(?:/|0x)""")

@@ -4,6 +4,20 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.28 · Framework graphics lookup
+
+**0.27 phone result.** The PD2309 system contained both requested libraries, including `libstagefright_bufferpool@2.0.1.so`. The tool checked 247 libraries (44 versioned), the linker listing, 22 boot fragments and 51 API 35 JARs. The guest manager registered and answered a private client. The tool then exited 134 before `OriginFramework.main`. The fatal message named `AHardwareBuffer_fromHardwareBuffer`. A Java error also named `Trace.nativeIsTagEnabled`. The preview groups errors by priority, so line order alone cannot establish which failed first.
+
+**Working diagnosis.** Android 15 [initializes hardware-buffer support](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/libs/hwui/jni/Bitmap.cpp#L1269-L1277) during graphics registration. [HWUI opens libandroid.so by name](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/libs/hwui/jni/HardwareBufferHelpers.cpp#L31-L41) and looks up two conversion functions without first reporting a failed open. A DT_NEEDED walk can miss that library. [Graphics registration precedes Trace registration](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/core/jni/AndroidRuntime.cpp#L1575-L1595) in AOSP. The Vivo build may differ. The 0.27 result cannot distinguish a missing file from a failed load or missing export, or establish whether Trace fails independently.
+
+**Change.** Complete the original dependency walk first. Then require a regular `/system/lib64/libandroid.so` in the verified guest system, check the ARM64 ELF and resolve any further dependencies under the same 512-library and staging limits. The preview shows whether the original graph already included it. No host libraries, vendor paths, preloads or substitute JNI functions.
+
+**Reading the result.** A separate guest process opens the basename with the framework linker config and checks both hardware-buffer conversions and `ANativeWindow_fromSurface` without calling them. A failed lookup reports the open or symbol failure and the framework attempt continues. Time and output limits still apply. Only the Java tool can confirm its own mappings, run the [public Trace query](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/core/java/android/os/Trace.java#L445-L456) and complete the Parcel and manager checks. Either boolean is valid. Fatal loader failures take priority in the bounded preview, with the earlier Java error retained when captured.
+
+**Synthetic coverage.** The host probe checks a malformed library, each missing export and a library whose functions would trap if called. Generated EROFS and ext4 images include a dependency reachable only through the new library and a cycle. EROFS variants cover an existing link, a symlink and a wrong ABI with an alternate copy on system_ext. These checks cannot establish a phone result.
+
+**0.28 phone test pending.** Keep 0.5, install the separate .test28 APK with 12 GB free and select the repaired PD2309 ZIP in Firmware. Use **Run framework test**, keep the app open and review **Copy preview** from **Preparing Android framework** onward. Include an earlier stop if present. No init, Zygote, system_server or launcher starts.
+
 ## 0.27 · Three-part library versions
 
 **0.26 phone result.** On the repaired PD2309 image the native file, standalone Java and private Binder exchange tests passed. The framework reader identified `android.hidl.token@1.0-utils.so` at libgui entry seven and in four media libraries. It then rejected the 34-byte versioned name at DT_NEEDED entry 21 in `libcodec2_vndk.so`. This happened during preparation, before the framework linker listing, manager launch or Java tool.
@@ -16,7 +30,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Synthetic coverage.** Generated EROFS and ext4 images use the candidate at position 21, include repeated helper requests, and require the exact file and its own versioned dependency. Another EROFS image replaces the requested file with a symlink to the older variant. Preparation must stop before writing the framework linker config. These tests use no phone files.
 
-**0.27 phone test pending.** Keep 0.5, leave 12 GB free and install the separate .test27 build. In Firmware choose the repaired PD2309 ZIP. Tap **Run framework test** once and keep the app open. Review **Copy preview** from **Preparing Android framework** onward, or record the first earlier failure. No new download or .vrom import is needed.
+**Historical 0.27 steps.** See 0.28 for the result. Keep 0.5, leave 12 GB free and install the separate .test27 build. In Firmware choose the repaired PD2309 ZIP. Tap **Run framework test** once and keep the app open. Review **Copy preview** from **Preparing Android framework** onward, or record the first earlier failure. No new download or .vrom import is needed.
 
 ## 0.26 · Versioned helper libraries
 
@@ -386,7 +400,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the Android 15 framework tool and Java Binder lookup in 0.27. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the graphics lookup, Android 15 framework tool and Java Binder lookup in 0.28. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

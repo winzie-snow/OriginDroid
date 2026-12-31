@@ -74,6 +74,11 @@ record("art/bin/dalvikvm64",["libnativehelper.so","libc.so"],b"/system/bin/linke
 record("modules/system/bin/servicemanager",["libbinder.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/bin/service",["libbinder.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/bin/app_process64",["libandroid_runtime.so","libbinder.so","libc.so"],b"/system/bin/linker64")
+# The usual graph has no edge to libandroid.so. Its own private dependency
+# leads back to the same library. Also exercise an explicitly linked variant.
+record("modules/system/lib64/libandroid.so",["libandroid_runtime.so","libgraphics_fixture.so"])
+record("modules/system/lib64/libgraphics_fixture.so",["libandroid.so","libc.so"])
+record("app-linked.elf",["libandroid_runtime.so","libbinder.so","libc.so","libandroid.so"],b"/system/bin/linker64")
 record("modules/system/lib64/libandroid_runtime.so",["libart.so","libfixture_ext.so","libgui.so","libcodec2_vndk.so",
        "android.hardware.camera.device@3.2.so"])
 record("modules/system/lib64/android.hardware.camera.device@3.2.so",["android.hardware.camera.common@1.0.so"])
@@ -205,6 +210,20 @@ pool="$dir/codec/system/lib64/libstagefright_bufferpool@2.0.1.so"
 mv "$pool" "$dir/pool.elf"
 ln -s 'libstagefright_bufferpool@2.0.so' "$pool"
 mkfs.erofs -zlz4 "$dir/codec-symlink.erofs" "$dir/codec"
+
+graphics="$dir/graphics"
+cp -a "$dir/modules" "$graphics"
+cp "$dir/app-linked.elf" "$graphics/system/bin/app_process64"
+mkfs.erofs -zlz4 "$dir/graphics-linked.erofs" "$graphics"
+cp "$dir/modules/system/bin/app_process64" "$graphics/system/bin/app_process64"
+lib="$graphics/system/lib64/libandroid.so"
+mv "$lib" "$graphics/system_ext/lib64/libandroid.so"
+ln -s ../../system_ext/lib64/libandroid.so "$lib"
+mkfs.erofs -zlz4 "$dir/graphics-symlink.erofs" "$graphics"
+unlink "$lib"
+cp "$graphics/system_ext/lib64/libandroid.so" "$lib"
+printf '\076\000' | dd of="$lib" bs=1 seek=18 conv=notrunc status=none
+mkfs.erofs -zlz4 "$dir/graphics-wrong-abi.erofs" "$graphics"
 
 # Change only the service's ELF record and its boot-time runtime. Keep the
 # ordinary runtime APEX present to catch accidental fallback to its libc.

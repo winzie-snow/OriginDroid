@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Standalone guest-only Binder trial. The server is a one-request test peer.
 // A different, fresh driver is used for the real Android manager inquiry.
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/android/binder.h>
@@ -149,7 +150,32 @@ static int query_manager(void) {
     return 30;
 }
 
+// Standalone lookup only. Match HWUI's basename and flags. Never call a
+// graphics function, accept a path from the caller or connect to Binder.
+static int check_graphics(void) {
+    static const char *const symbols[] = {
+        "AHardwareBuffer_fromHardwareBuffer",
+        "AHardwareBuffer_toHardwareBuffer",
+        "ANativeWindow_fromSurface",
+    };
+    void *handle = dlopen("libandroid.so", RTLD_NOW | RTLD_NODELETE);
+    if (!handle) {
+        const char *error = dlerror();
+        if (error) fprintf(stderr, "libandroid.so open failed: %.512s\n", error);
+        return 40;
+    }
+    for (unsigned i = 0; i < sizeof(symbols) / sizeof(symbols[0]); ++i) {
+        if (!dlsym(handle, symbols[i])) {
+            fprintf(stderr, "Failed to find required symbol %s\n", symbols[i]);
+            return 41 + (int)i;
+        }
+    }
+    puts("OD28_GRAPHICS");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "check-graphics")) return check_graphics();
 #ifdef __ANDROID__
     // Read with the staged Android libc. A sent message alone is insufficient.
     if (argc == 2 && !strcmp(argv[1], "read-ready")) {

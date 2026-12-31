@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test27")
-    assert declares("OriginDroid Test 0.27") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test28")
+    assert declares("OriginDroid Test 0.28") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -42,6 +42,9 @@ with ZipFile(sys.argv[1]) as apk:
     assert not any(p.endswith(("/servicemanager", "/system/bin/service", "/__properties__")) for p in entries)
     binder = apk.read("assets/origin-binder")
     assert b"__system_property_get" in binder and b"read-ready" in binder
+    assert all(s in binder for s in (b"check-graphics", b"libdl.so", b"dlopen", b"dlsym", b"libandroid.so",
+                                     b"AHardwareBuffer_fromHardwareBuffer", b"AHardwareBuffer_toHardwareBuffer",
+                                     b"ANativeWindow_fromSurface", b"OD28_GRAPHICS"))
     assert 128 <= len(binder) <= 1048576 and binder[:6] == b"\x7fELF\x02\x01"
     assert binder[16:20] == b"\x03\x00\xb7\x00" and int.from_bytes(binder[24:32], 'little') > 0
     assert all(s in binder for s in (b"/system/bin/linker64", b"libc.so", b"OD20_REPLY",
@@ -50,13 +53,16 @@ with ZipFile(sys.argv[1]) as apk:
     assert 112 <= len(probe) <= 65536 and probe.startswith(b"dex\n")
     assert all(s in probe for s in (b"LOriginProbe;", b"OD16_ENTER", b"OD16_OK", b"java.vm.name", b"os.arch"))
     assert all(s in probe for s in (b"LOriginFramework;", b"OD24_ENTER", b"OD24_FRAMEWORK", b"OD24_PARCEL",
+                                    b"/system/lib64/libandroid.so", b"OD24_MAPPINGS", b"OD24_TRACE", b"android.os.Trace", b"isEnabled",
                                     b"OD24_OK", b"checkService", b"pingBinder", b"com.android.internal.os.ZygoteInit"))
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
     assert not any(b"LOriginProbe;" in part or b"LOriginFramework;" in part for part in dex)
-    assert not any(n.endswith(("/app_process64", "/framework.jar", "/libandroid_runtime.so")) for n in entries)
+    assert not any(n.split("/")[-1] in ("app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so")
+                   for n in entries)
     for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
                    b"Run Binder test", b"/system/bin/servicemanager", b"/system/bin/origin-binder",
                    b"Run framework test", b"/system/bin/app_process64", b"Framework test passed",
+                   b"check-graphics", b"OD28_GRAPHICS", b"OD24_MAPPINGS", b"OD24_TRACE",
                    b"DT_NEEDED #", b"dependencies", b"versioned", b"@major.minor[.patch]", b"Checked ARM64 ELF",
                    b"etc/classpaths/bootclasspath.pb", b"framework-linkerconfig",
                    b"/system/bin/service", b"etc/init/servicemanager.rc", b"Guest service list",

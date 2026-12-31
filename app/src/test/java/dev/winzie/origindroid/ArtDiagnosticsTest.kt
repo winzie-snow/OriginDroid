@@ -107,6 +107,19 @@ class ArtDiagnosticsTest {
         assertTrue(result.any { "cannot locate symbol" in it })
     }
 
+    @Test fun fatalSymbolComesFirstWithoutLosingAnEarlierJavaFailure() {
+        val logs = ArtDiagnostics()
+        repeat(8) { logs.send("Error opening file $it", 6) }
+        logs.send("java.lang.UnsatisfiedLinkError: android.os.Trace.nativeIsTagEnabled", 6)
+        logs.send("Failed to find required symbol AHardwareBuffer_fromHardwareBuffer!")
+        logs.stderr("Error: OD28_GRAPHICS\nFailed to find required symbol AHardwareBuffer_fromHardwareBuffer!")
+        val lines = logs.failure(true)
+        assertEquals("F · Failed to find required symbol AHardwareBuffer_fromHardwareBuffer!", lines[1])
+        assertTrue("Trace.nativeIsTagEnabled" in lines[2])
+        assertEquals(1, lines.count { "AHardwareBuffer" in it })
+        assertFalse(lines.any { "OD28_" in it })
+    }
+
     @Test fun boundedBurstsReserveFatalAndStderrWithoutCrossStepState() {
         val logs = ArtDiagnostics()
         repeat(150) { logs.send("warning $it · could not open boot image", 5) }

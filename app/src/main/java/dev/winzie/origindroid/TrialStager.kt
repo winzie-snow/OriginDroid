@@ -413,11 +413,13 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             val libraries = linkedSetOf<String>()
             val pending = ArrayDeque<Pair<String, String>>()
             val missing = linkedMapOf<String, String>()
+            val android = "libandroid.so"
+            fun enqueue(parent: String, name: String) {
+                if (libraries.add(name)) pending.addLast(parent to name)
+                layout(libraries.size <= 512, "Too many app_process64 dependencies")
+            }
             fun visit(parent: String, elf: TrialElf) {
-                for (name in elf.needed) {
-                    if (libraries.add(name)) pending.addLast(parent to name)
-                    layout(libraries.size <= 512, "Too many app_process64 dependencies")
-                }
+                for (name in elf.needed) enqueue(parent, name)
             }
             // Keep separate, bounded samples so repeated helper requests cannot
             // crowd out a three-part version. Record its first raw ELF position.
@@ -437,6 +439,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                         }
                     }
                 } catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
+                if (name == android) layout(elf.interpreter == null, "Expected a shared $name")
                 if (name in patches || name in helpers) report += "Checked ARM64 ELF · $path"
                 if (name == "libandroid_runtime.so") {
                     val versioned = elf.needed.filter { '@' in it }
@@ -448,46 +451,65 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             visit("app_process64", binary)
             val providers = listOf(STATS_APEX, "com.android.media", "com.android.neuralnetworks",
                 "com.android.permission", "com.android.tethering", "com.android.btservices").filter { it in sources }
-            var passes = 0
-            while (pending.isNotEmpty()) {
+            fun drain() {
+                var passes = 0
                 while (pending.isNotEmpty()) {
-                    val (parent, name) = pending.removeFirst()
-                    val existing = (ArtTrial.libraryDirs + extra).firstOrNull { output("$it/$name").isFile }
-                    val path = when {
-                        existing != null -> "$existing/$name"
-                        tree.find(base + "lib64/$name")?.regular == true ->
-                            "/system/lib64/$name".also { copy(tree, base + "lib64/$name", it) }
-                        ext.find(extBase + "lib64/$name")?.regular == true ->
-                            "/system_ext/lib64/$name".also { copy(ext, extBase + "lib64/$name", it) }
-                        else -> { missing[name] = parent; continue }
+                    while (pending.isNotEmpty()) {
+                        val (parent, name) = pending.removeFirst()
+                        val existing = (ArtTrial.libraryDirs + extra).firstOrNull { output("$it/$name").isFile }
+                        if (name == android) {
+                            layout(existing == null || existing == "/system/lib64", "Shadowed guest libandroid.so")
+                            layout(tree.find(base + "lib64/$name")?.regular == true,
+                                "Missing regular guest file /system/lib64/$name")
+                        }
+                        val path = when {
+                            existing != null -> "$existing/$name"
+                            tree.find(base + "lib64/$name")?.regular == true ->
+                                "/system/lib64/$name".also { copy(tree, base + "lib64/$name", it) }
+                            ext.find(extBase + "lib64/$name")?.regular == true ->
+                                "/system_ext/lib64/$name".also { copy(ext, extBase + "lib64/$name", it) }
+                            else -> { missing[name] = parent; continue }
+                        }
+                        resolve(name, path)
                     }
-                    resolve(name, path)
-                }
-                if (missing.isEmpty() || ++passes > 4) break
-                for (key in providers) {
-                    if (missing.isEmpty()) break
-                    open(key) { image, prefix ->
-                        for (name in missing.keys.toList()) {
-                            val from = prefix + "lib64/$name"
-                            if (image.find(from)?.regular != true) continue
-                            val dir = "/apex/$key/lib64"
-                            if (dir !in ArtTrial.libraryDirs) extra += dir
-                            copy(image, from, "$dir/$name")
-                            missing.remove(name)
-                            resolve(name, "$dir/$name")
+                    if (missing.isEmpty() || ++passes > 4) break
+                    for (key in providers) {
+                        if (missing.isEmpty()) break
+                        open(key) { image, prefix ->
+                            for (name in missing.keys.toList()) {
+                                val from = prefix + "lib64/$name"
+                                if (image.find(from)?.regular != true) continue
+                                val dir = "/apex/$key/lib64"
+                                if (dir !in ArtTrial.libraryDirs) extra += dir
+                                copy(image, from, "$dir/$name")
+                                missing.remove(name)
+                                resolve(name, "$dir/$name")
+                            }
                         }
                     }
                 }
+                if (missing.isNotEmpty()) {
+                    report += "Unresolved native libraries · ${missing.size}"
+                    missing.entries.take(16).forEach { (name, parent) -> report += "$parent needs $name" }
+                    throw LayoutError("Incomplete app_process64 library set")
+                }
             }
-            if (missing.isNotEmpty()) {
-                report += "Unresolved native libraries · ${missing.size}"
-                missing.entries.take(16).forEach { (name, parent) -> report += "$parent needs $name" }
-                throw LayoutError("Incomplete app_process64 library set")
-            }
+            drain()
             layout(libraries.containsAll(listOf("libandroid_runtime.so", "libbinder.so", "libc.so")),
                 "app_process64 · missing framework dependencies")
-            writeBytes("/$APP_CONFIG/ld.config.txt", ArtTrial.linkerConfig(true, extra.toList()).toByteArray())
             report += "app_process64 · ${libraries.size} libraries checked · ${libraries.count { '@' in it }} versioned"
+            // HWUI uses dlopen during JNI registration. Keep the executable's
+            // own dependency check independent of this additional root.
+            val count = libraries.size
+            enqueue("HWUI", android)
+            drain()
+            val origin = when (val added = libraries.size - count) {
+                0 -> "already linked"
+                1 -> "1 additional library"
+                else -> "$added additional libraries"
+            }
+            report += "HWUI · /system/lib64/$android · ARM64 ELF · $origin"
+            writeBytes("/$APP_CONFIG/ld.config.txt", ArtTrial.linkerConfig(true, extra.toList()).toByteArray())
         }
 
         fun bootJars(): List<String> {

@@ -13,22 +13,31 @@ public final class OriginFramework {
     private static void checkMaps() throws IOException {
         boolean art = false;
         boolean runtime = false;
+        boolean android = false;
         boolean binder = false;
         try (BufferedReader input = new BufferedReader(new FileReader("/proc/self/maps"))) {
             for (String row; (row = input.readLine()) != null;) {
                 if (!row.contains(" r-x")) continue;
                 art |= row.endsWith("/apex/com.android.art/lib64/libart.so");
                 runtime |= row.endsWith("/system/lib64/libandroid_runtime.so");
+                android |= row.endsWith("/system/lib64/libandroid.so");
                 binder |= row.endsWith("/system/lib64/libbinder.so");
             }
         }
         if (!(art && runtime && binder)) throw new IllegalStateException("Missing guest framework mappings");
+        if (!android) throw new IllegalStateException("Missing guest libandroid.so mapping");
     }
 
     public static void main(String[] args) throws Exception {
         if (args.length != 1 || !args[0].matches("[0-9a-f]{32}")) throw new IllegalArgumentException();
         mark("OD24_ENTER");
         checkMaps();
+        mark("OD24_MAPPINGS");
+        // A disabled trace is normal. The public query must reach working JNI.
+        Class<?> trace = Class.forName("android.os.Trace", true, null);
+        if (!(trace.getMethod("isEnabled").invoke(null) instanceof Boolean))
+            throw new IllegalStateException("Unexpected Trace.isEnabled result");
+        mark("OD24_TRACE");
         Class<?> version = Class.forName("android.os.Build$VERSION", true, null);
         if (version.getField("SDK_INT").getInt(null) != 35) throw new IllegalStateException("Unexpected SDK");
         // Resolve the boot class without initializing it or calling its entry point.

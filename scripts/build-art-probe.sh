@@ -25,4 +25,4 @@ echo "Verified host Java challenge and built the standalone guest DEX"
 # Debug-only guest PIE. Link to the guest's Bionic at execution time.
 cc="${3:?NDK required}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
 "$cc" -std=gnu11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 \
-    guest-probe/binder_probe.c -o "$dest/origin-binder"
+    guest-probe/binder_probe.c -ldl -o "$dest/origin-binder"
