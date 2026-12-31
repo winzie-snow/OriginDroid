@@ -58,25 +58,30 @@
 +	origin_trace_register();
 --- a/tawcroot/src/syscalls_fs.c
 +++ b/tawcroot/src/syscalls_fs.c
-@@ -63,0 +64,2 @@
+@@ -63,0 +64,3 @@
++#include "origin_registry.h"
 +#include "origin_fd.h"
 +#include "origin_trace.h"
-@@ -278,0 +281,2 @@
+@@ -278,0 +282,2 @@
 +	long marker = origin_trace_marker_open(path, flags);
 +	if (marker < 0) return marker;
-@@ -509,0 +514 @@
+@@ -402,0 +408,3 @@
++	if (origin_service_trial && t.fd == tawcroot_rootfs_fd && !t.ro &&
++	    tawc_streq(p, "sys/fs/selinux/access"))
++		return origin_registry_access(flags);
+@@ -509,0 +518 @@
 +	if (fd >= 0) origin_trace_route(args, (int)fd, t.fd, p);
-@@ -656,0 +662,2 @@
+@@ -656,0 +666,2 @@
 +			if (rv < 0 && flags == AT_EMPTY_PATH)
 +				rv = origin_stat_error(dirfd, out, rv, 1);
-@@ -2075,0 +2083 @@
+@@ -2075,0 +2087 @@
 +	if (rv < 0) rv = origin_stat_error(fd, out, rv, 0);
-@@ -2939,0 +2948,2 @@
+@@ -2939,0 +2952,2 @@
 +int origin_service_trial;
 +
-@@ -2967,0 +2978,7 @@
-+	/* The standalone service test has a private directory for the
-+	 * status page already provided by proc_shadow.c. Describe just that
+@@ -2967,0 +2982,7 @@
++	/* The standalone service test has a private directory for its
++	 * read-only status page and class files. Describe just that
 +	 * guest filesystem to libselinux. Preserve errors and all flags.
 +	 * Never apply to a bind mount or change the host filesystem. */
 +	if (origin_service_trial && t.fd == tawcroot_rootfs_fd && !t.ro &&
@@ -122,3 +127,10 @@
 +			tawc_io_dec(tawc_getpid());
 +			tawc_io_str("\n");
 +		}
+--- a/tawcroot/src/proc_shadow.c
++++ b/tawcroot/src/proc_shadow.c
+@@ -365,0 +366,4 @@
++		/* The service-only trial supplies its own enforcing status and
++		 * enforce files in its private root. Use normal guest resolution. */
++		extern int origin_service_trial;
++		if (origin_service_trial) return TAWCROOT_PROC_SHADOW_NONE;

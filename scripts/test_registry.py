@@ -5,7 +5,30 @@ import os
 import select
 import socket
 import struct
+import secrets
+from test_binder import driver
 import subprocess
+
+
+def build_policy(work):
+    binary = work / "trial-policy"
+    subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Iapp/src/main/cpp",
+                    "tests/registry_policy.cpp", "-o", binary], check=True)
+    subprocess.run([binary], check=True)
+    return binary
+
+
+@contextmanager
+def policy_server(binary, fs):
+    path = fs / "sys/fs/selinux/access"
+    with subprocess.Popen([binary, "serve"], cwd=fs, stdout=subprocess.PIPE, text=True) as p:
+        try:
+            assert select.select([p.stdout], [], [], 4)[0]
+            assert p.stdout.readline() == "OD23_POLICY\n", p.poll()
+            yield p, path
+        finally:
+            p.kill()
+            path.unlink(missing_ok=True)
 
 
 def build_receiver(work):
@@ -53,7 +76,32 @@ def smoke_registry(loader, fs):
     binary.chmod(0o400)
     label = fs / "proc/thread-self/attr/current"
     label.parent.mkdir(parents=True, exist_ok=True)
-    label.write_text("trial-label")
+    label.write_text("u:r:fixture:s0")
+    label.chmod(0o400)
+    policy = fs / "sys/fs/selinux"
+    policy.mkdir(parents=True)
+    (policy / "status").write_bytes(struct.pack("<5I", 1, 0, 1, 1, 1).ljust(4096, b"\0"))
+    (policy / "enforce").write_text("1")
+    helper = build_policy(fs.parent)
+    # A same-UID process without the private manager identity must fail.
+    with policy_server(helper, fs) as (worker, path):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+            client.connect(str(path))
+            assert worker.wait(timeout=4) == 54 and not worker.stdout.read()
+    # Also verify an explicit negative response over the wire.
+    own = fs / "proc" / str(os.getpid())
+    own.symlink_to("thread-self")
+    try:
+        with policy_server(helper, fs) as (worker, path):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+                client.settimeout(4)
+                client.connect(str(path))
+                client.sendall(b"u:r:origindroid_reader:s0 u:object_r:service_manager_service:s0 1 1")
+                assert client.recv(80) == b"0 ffffffff 0 ffffffff 1 0"
+                assert worker.wait(timeout=4) == 57
+                assert worker.stdout.read() == f"OD23_AV {os.getpid()} DENIED\n"
+    finally:
+        own.unlink()
     receiver = build_receiver(fs.parent)
     opts = dict(cwd=fs, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, env={"LD_LIBRARY_PATH": "/apex/sample/lib64:/system/lib64"})
@@ -62,16 +110,33 @@ def smoke_registry(loader, fs):
     for bad in (prefix + mode + [command, "extra"], prefix + mode + ["/system/bin/sha256sum"],
                 prefix[:-1] + mode + [command]):
         assert subprocess.run(bad, **opts, timeout=5).returncode == 2
-    with listen(receiver, fs) as (p, _):
-        with subprocess.Popen(prefix + mode + [command], **opts) as server:
+    channel = fs.parent / "policy-driver"
+    channel.mkdir()
+    routed = prefix + ["-b", str(channel / "binderfs") + ":/dev/binderfs"]
+    with driver(fs.parent / "binderd", channel, "--secctx", "u:r:origindroid_reader:s0"), \
+         policy_server(helper, fs) as (worker, _), listen(receiver, fs) as (p, _):
+        with subprocess.Popen(routed + mode + [command], **opts) as server:
             try:
+                assert select.select([server.stdout], [], [], 6)[0]
+                if server.stdout.readline() != "waiting-for-client\n":
+                    server.kill()
+                    raise AssertionError(server.stderr.read())
+                nonce = secrets.token_hex(16)
+                c = subprocess.run(routed + ["--", "/system/bin/origin-binder", "client", nonce],
+                                   **opts, timeout=8)
                 out, err = server.communicate(timeout=7)
                 assert server.returncode == 0 and out == "virtual-identity-ok\n", (server.returncode, err)
+                assert c.returncode == 0 and c.stdout == f"OD20_REPLY {nonce[::-1]}\n", c.stderr
                 assert f"OD22_MANAGER {server.pid}" in err.splitlines()
                 assert p.wait(timeout=4) == 0
                 assert p.stdout.read() == f"OD22_SET {server.pid} servicemanager.ready=true\n"
+                assert worker.poll() is None
+                worker.kill()
+                assert worker.stdout.read() == "".join(
+                    f"OD23_AV {server.pid} {op}\n" for op in ("ADD", "LIST", "FIND"))
             finally:
                 server.kill()
+    print("Private registry transport, client Binder context and three decisions verified.")
     # Only the guest should see this file as owned by init.
     area = fs / "dev/__properties__"
     area.write_text("fixture")

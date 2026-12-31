@@ -15,15 +15,15 @@ android {
         manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.22-native"
+        versionCode = 23
+        versionName = "0.23-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // Temporary independent test install. CI uses disposable debug keys.
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".test22"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.22"
+        applicationIdSuffix = ".test23"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.23"
     }
     // The optional download build cannot launch guests or package their tools.
     buildTypes.create("repair") {
@@ -62,6 +62,7 @@ val buildEngineTools = tasks.register<Exec>("buildEngineTools") {
     inputs.dir(engine.resolve("tawcroot"))
     inputs.dir(engine.resolve("scripts/lib"))
     inputs.files(engine.resolve("deps/deps.list"), file("src/main/cpp/origin_fd.h"),
+        file("src/main/cpp/origin_registry.h"),
         file("src/main/cpp/origin_trace.c"), file("src/main/cpp/origin_trace.h"),
         rootProject.file("scripts/native_tools.py"), rootProject.file("scripts/guest-fd.patch"))
     outputs.dir(helperDir)

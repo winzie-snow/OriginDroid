@@ -82,7 +82,8 @@ record("boot-lib/libdl.so")
 record("manager.elf",["libbinder.so","libc.so"],b"/system/bin/bootstrap/linker64")
 record("bad-linker.elf",["libc.so"],b"/system/bin/linker64")
 (base/"modules/system/etc/selinux").mkdir()
-(base/"modules/system/etc/selinux/plat_service_contexts").write_text("# fixture\n")
+(base/"modules/system/etc/selinux/plat_service_contexts").write_text(
+    "# fixture\nmanager  u:object_r:service_manager_service:s0\n* u:object_r:default_android_service:s0\n")
 record("probe.elf",["libc.so","libdl.so"],b"/system/bin/linker64")
 record("bad-probe.elf",["libsmdep.so","libc.so"],b"/system/bin/linker64")
 for lib in ("libnativehelper","libopenjdk","libjavacore","libnativeloader"):

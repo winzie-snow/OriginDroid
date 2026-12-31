@@ -33,12 +33,15 @@ internal object GuestRegistry {
 
     // The fixed manager emits its real PID before the user-space ELF handoff.
     // Compare it with kernel peer credentials, never include it in reports.
+    fun managerPid(loader: String): String = loader.lineSequence()
+        .mapNotNull { loaderPid.matchEntire(it)?.groupValues?.get(1) }
+        .singleOrNull()?.takeIf { it.toInt() > 1 } ?: throw LayoutError("Manager process identity unconfirmed")
+
     fun snapshot(loader: String, received: String): ByteArray {
-        val pid = loader.lineSequence().mapNotNull { loaderPid.matchEntire(it)?.groupValues?.get(1) }
-            .singleOrNull() ?: throw LayoutError("Manager process identity unconfirmed")
+        val pid = managerPid(loader)
         val match = request.matchEntire(received) ?: throw LayoutError("Missing manager readiness request")
         val (sender, key, value) = match.destructured
-        layout(sender == pid && sender.toInt() > 1, "Readiness request came from a different process")
+        layout(sender == pid, "Readiness request came from a different process")
         return encode(key, value)
     }
 

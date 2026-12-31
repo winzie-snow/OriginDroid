@@ -269,14 +269,18 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         }
         report += "servicemanager · ARM64 · ${libs.size} libraries checked"
         val contexts = "etc/selinux/plat_service_contexts"
-        if (tree.find(base + contexts)?.regular == true)
-            copy(tree, base + contexts, "/system/$contexts")
+        val labels = tree.find(base + contexts)
+        layout(labels?.regular == true && labels.size in 1..1048576L, "Platform service labels unavailable")
+        copy(tree, base + contexts, "/system/$contexts")
+        RegistryPolicy.checkMapping(output("/system/$contexts").readText())
+        report += "Platform labels · manager service mapping confirmed"
         // getcon() reads the app's actual label. Do not synthesize a system
         // identity, bind a host proc tree or include any label in a report.
         layout(appContext.size in 1..4096, "App security context unavailable")
         writeBytes("/proc/thread-self/attr/current", appContext)
-        layout(output("/sys/fs/selinux").mkdirs() && output("/dev/kmsg").createNewFile(),
-            "Cannot prepare private service files")
+        RegistryPolicy.stage(::writeBytes)
+        layout(output("/dev/kmsg").createNewFile(), "Cannot prepare private service files")
+        report += "Guest policy · private service_manager class · add, find, list"
         return linker
     }
 

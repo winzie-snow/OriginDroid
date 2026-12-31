@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "src/proc_shadow.c": "b3fd99bf22c6aba7e7b0e5eb18f0ccfcbf6d8a6780240e70de0da108e0cb9049",
     "src/main.c": "da6e0dde32c91432db8580b4f3d399179926a16b7440e7b0b5f05014443f7af4",
     "build.sh": "0bacb623330c26aad9f73cefe5eb2777709220a07fd27b5c3e2c97cc4e061caa",
     "src/binder.c": "dd022b3a357a88bb862a135e7fe915d2b0c002d47a58827830cd63c9b86e0079",
@@ -28,7 +29,7 @@ def stage(source: Path, dest: Path):
     for name, expected in SOURCES.items():
         if hashlib.sha256((dest / "tawcroot" / name).read_bytes()).hexdigest() != expected:
             raise ValueError(f"Review the fd patch before changing the pinned {name}")
-    for name in ("origin_fd.h", "origin_trace.h", "origin_trace.c"):
+    for name in ("origin_fd.h", "origin_registry.h", "origin_trace.h", "origin_trace.c"):
         folder = "include" if name.endswith(".h") else "src"
         shutil.copyfile(ROOT / "app/src/main/cpp" / name, dest / "tawcroot" / folder / name)
     with (ROOT / "scripts/guest-fd.patch").open("rb") as patch:

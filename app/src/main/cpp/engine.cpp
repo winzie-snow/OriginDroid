@@ -3,6 +3,7 @@
 // No shell protocol or external control socket.
 #include "rootless/rootless_instance.h"
 #include "trial_ready.h"
+#include "trial_policy.h"
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -72,10 +73,15 @@ int main(int argc, char** argv) {
         return failure("An ordinary Android app identity is required.");
     // Separate diagnostic process, with a private working directory. exec
     // preserves our PID and parent-death signal for reliable cleanup.
-    if (argc == 2 && (!strcmp(argv[1], "--trial-binderd") || !strcmp(argv[1], "--trial-ready"))) {
+    if (argc == 2 && (!strcmp(argv[1], "--trial-binderd") || !strcmp(argv[1], "--trial-ready") ||
+                      !strcmp(argv[1], "--trial-policy") || !strcmp(argv[1], "--trial-registry-driver"))) {
         if (getuid() % 100000 > 19999) return failure("Expected the ordinary app identity.");
         const pid_t parent = getppid();
         if (parent <= 1 || prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) return 2;
+        if (!strcmp(argv[1], "--trial-policy")) {
+            umask(077);
+            return origin_policy::run();
+        }
         if (!strcmp(argv[1], "--trial-ready")) {
             umask(077);
             return trial_ready();
@@ -88,7 +94,11 @@ int main(int argc, char** argv) {
         if (slash == std::string::npos) return 3;
         exe = exe.substr(0, slash + 1) + "libbinderd.so";
         umask(077);
-        execl(exe.c_str(), "libbinderd.so", "binderfs", static_cast<char*>(nullptr));
+        if (!strcmp(argv[1], "--trial-registry-driver"))
+            execl(exe.c_str(), "libbinderd.so", "--secctx", origin_policy::reader, "binderfs",
+                  static_cast<char*>(nullptr));
+        else
+            execl(exe.c_str(), "libbinderd.so", "binderfs", static_cast<char*>(nullptr));
         return 4;
     }
     if (argc != 3) return failure("Expected the Android 13 container paths.");

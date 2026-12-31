@@ -59,7 +59,7 @@ internal class ArtDiagnostics {
         fun collect(source: String, value: String) {
             for (raw in value.lineSequence().take(128)) {
                 val line = raw.trim().take(4096)
-                if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line) continue
+                if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line || "OD23_" in line) continue
                 if (frameLine.containsMatchIn(line)) {
                     // An incidental JNI_CreateJavaVM in a backtrace is not
                     // evidence of a JNI violation. Keep only ART call names.

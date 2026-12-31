@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test22")
-    assert declares("OriginDroid Test 0.22") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test23")
+    assert declares("OriginDroid Test 0.23") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -35,6 +35,9 @@ with ZipFile(sys.argv[1]) as apk:
     loader = apk.read("lib/arm64-v8a/libtawcroot.so")
     assert b"--host-user" in loader and b"--service-trial" in loader
     assert b"OD22_MANAGER " in loader
+    assert b"sys/fs/selinux/access" in loader
+    assert all(s in engine for s in (b"--trial-policy", b"--trial-registry-driver", b"OD23_POLICY",
+                                     b"u:r:origindroid_reader:s0", b"u:object_r:service_manager_service:s0"))
     assert b"--trial-binderd" in engine and b"--trial-ready" in engine and b"OD22_LISTEN" in engine
     assert not any(p.endswith(("/servicemanager", "/system/bin/service", "/__properties__")) for p in entries)
     binder = apk.read("assets/origin-binder")
@@ -52,6 +55,8 @@ with ZipFile(sys.argv[1]) as apk:
                    b"Run Binder test", b"/system/bin/servicemanager", b"/system/bin/origin-binder",
                    b"/system/bin/service", b"etc/init/servicemanager.rc", b"Guest service list",
                    b"OD22_READ", b"Registry test passed",
+                   b"OD23_AV", b"client list and find verified", b"class/service_manager",
+                   b"Platform labels", b"manager add verified",
                    b"/system/bin/bootstrap/linker64", b"/system/lib64/bootstrap",
                    b"dir.manager = /system/bin", b":/linkerconfig:ro", b"PT_INTERP",
                    b"Guest diagnostics", b"No specific guest error captured", b"no main entry marker received",

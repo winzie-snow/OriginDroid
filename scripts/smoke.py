@@ -8,7 +8,7 @@ import sys
 import tempfile
 from native_tools import stage
 from test_binder import smoke_binder
-from test_registry import build_receiver, check_messages, smoke_registry
+from test_registry import build_policy, build_receiver, check_messages, smoke_registry
 
 source = Path(sys.argv[1] if len(sys.argv) > 1 else "third_party/wayondroid")
 display = source / "app/src/main/cpp/display"
@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory() as directory:
     stage(source, root)
     if "--fixture-copy" in sys.argv:
         build_receiver(root)  # Restricted runners can compile but cannot bind sockets.
+        build_policy(root)
     else:
         check_messages(root)
     engine = root / "tawcroot"

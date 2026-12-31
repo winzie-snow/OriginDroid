@@ -62,11 +62,13 @@ class BinderTrialTest {
             val builder = trial.command(step, session, if (step == BinderStep.CLIENT) nonce else "", link)
             val args = builder.command()
             assertFalse(builder.environment().keys.any { it.startsWith("LD_") })
-            if (step == BinderStep.DRIVER || step == BinderStep.LISTENER) {
-                val driver = step == BinderStep.DRIVER
+            val modes = mapOf(BinderStep.DRIVER to "--trial-binderd",
+                BinderStep.REGISTRY_DRIVER to "--trial-registry-driver", BinderStep.POLICY to "--trial-policy",
+                BinderStep.LISTENER to "--trial-ready")
+            if (step in modes) {
+                val driver = step == BinderStep.DRIVER || step == BinderStep.REGISTRY_DRIVER
                 assertEquals(if (driver) session else guest.root, builder.directory())
-                assertEquals(listOf(File(lib, "liborigin_engine.so").absolutePath,
-                    if (driver) "--trial-binderd" else "--trial-ready"), args)
+                assertEquals(listOf(File(lib, "liborigin_engine.so").absolutePath, modes.getValue(step)), args)
                 continue
             }
             assertEquals(guest.root, builder.directory())
@@ -87,7 +89,7 @@ class BinderTrialTest {
                 BinderStep.CLIENT -> assertEquals(listOf(BINDER_PROBE, "client", nonce), cmd)
                 BinderStep.READ -> assertEquals(listOf(BINDER_PROBE, "read-ready"), cmd)
                 BinderStep.REGISTRY -> assertEquals(listOf(SERVICE_TOOL, "list"), cmd)
-                BinderStep.DRIVER, BinderStep.LISTENER -> fail()
+                BinderStep.DRIVER, BinderStep.REGISTRY_DRIVER, BinderStep.POLICY, BinderStep.LISTENER -> fail()
             }
         }
         assertThrows(IllegalArgumentException::class.java) { trial.command(BinderStep.CLIENT, session, "short") }
@@ -96,10 +98,12 @@ class BinderTrialTest {
 
     @Test fun failureMessagesDoNotExposeTheAppLabelOrTheChallenge() {
         val d = ArtDiagnostics()
-        d.stderr("denied scontext=$context tcontext=u:object_r:fixture:s0\nerror: OD20_REPLY $nonce\n")
+        d.stderr("denied scontext=$context tcontext=u:object_r:fixture:s0\nerror: OD20_REPLY $nonce\n" +
+            "error: OD23_AV 1234 DENIED\n")
         val report = d.failure(false).joinToString("\n")
         assertTrue("denied" in report && "[context]" in report)
         assertFalse("fixture" in report || "c22" in report || "OD20_" in report || nonce in report)
+        assertFalse("OD23_" in report || "1234" in report)
     }
 
     @Test fun generatedFilesystemsStageTheManagerOnlyAfterTheProbe() {
@@ -141,6 +145,13 @@ class BinderTrialTest {
                             }
                             assertEquals(context, File(root, "proc/thread-self/attr/current").readText())
                             assertTrue(File(root, "sys/fs/selinux").isDirectory)
+                            val policy = File(root, "sys/fs/selinux")
+                            assertEquals("1", File(policy, "enforce").readText())
+                            assertFalse(File(policy, "access").exists())
+                            assertEquals("3", File(policy, "class/service_manager/perms/list").readText())
+                            for (file in policy.walkTopDown().filter { it.isFile }) {
+                                assertFalse(Files.getPosixFilePermissions(file.toPath()).any { it.name.endsWith("_WRITE") })
+                            }
                             assertTrue(File(root, "dev/kmsg").isFile)
                             assertFalse(File(root, "vendor").exists())
                         } else {

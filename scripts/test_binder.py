@@ -9,8 +9,8 @@ import time
 
 
 @contextmanager
-def driver(binary, private):
-    with subprocess.Popen([binary, "binderfs"], cwd=private, stdin=subprocess.DEVNULL) as proc:
+def driver(binary, private, *options):
+    with subprocess.Popen([binary, *options, "binderfs"], cwd=private, stdin=subprocess.DEVNULL) as proc:
         try:
             for _ in range(200):
                 assert proc.poll() is None

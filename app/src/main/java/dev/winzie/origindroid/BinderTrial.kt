@@ -12,6 +12,7 @@ internal const val BINDER_PROBE = "/system/bin/origin-binder"
 internal enum class BinderStep(val label: String) {
     DRIVER("Private binderd"), PEER("Binder peer"), CLIENT("Binder client"),
     LIST("servicemanager dependencies"), SERVICE("servicemanager"), QUERY("Manager inquiry"),
+    REGISTRY_DRIVER("Registry binderd"), POLICY("Private registry policy"),
     LISTENER("Private readiness socket"), READ("Guest property reader"), REGISTRY("Guest service list")
 }
 
@@ -43,6 +44,17 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                 return
             }
             val reason = when {
+                step == BinderStep.POLICY -> when (result.exit) {
+                    51 -> "guest process label unavailable"
+                    52 -> "could not open the private decision socket"
+                    53 -> "timed out waiting for a policy query"
+                    54 -> "manager credentials unconfirmed"
+                    55 -> "invalid policy packet"
+                    56 -> "could not send the decision"
+                    57 -> "guest access denied by the registry test policy"
+                    58 -> "query limit reached"
+                    else -> result.hint()
+                }
                 step == BinderStep.LISTENER -> when (result.exit) {
                     41, 42 -> "could not listen in the guest directory"
                     43 -> "no manager property request"
@@ -119,9 +131,15 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                          linker: ManagerLinker? = null): ProcessBuilder {
         require(if (step == BinderStep.CLIENT) challenge.matches(nonce) else nonce.isEmpty())
         require((linker != null) == (step == BinderStep.LIST || step == BinderStep.SERVICE))
-        if (step == BinderStep.DRIVER || step == BinderStep.LISTENER) {
-            val driver = step == BinderStep.DRIVER
-            val mode = if (driver) "--trial-binderd" else "--trial-ready"
+        val mode = when (step) {
+            BinderStep.DRIVER -> "--trial-binderd"
+            BinderStep.REGISTRY_DRIVER -> "--trial-registry-driver"
+            BinderStep.LISTENER -> "--trial-ready"
+            BinderStep.POLICY -> "--trial-policy"
+            else -> null
+        }
+        if (mode != null) {
+            val driver = step == BinderStep.DRIVER || step == BinderStep.REGISTRY_DRIVER
             return ProcessBuilder(File(lib, "liborigin_engine.so").absolutePath, mode)
                 .directory(if (driver) dir else guest.root).apply { environment().clear() }
         }
@@ -144,7 +162,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
             BinderStep.QUERY -> listOf(BINDER_PROBE, "manager")
             BinderStep.READ -> listOf(BINDER_PROBE, "read-ready")
             BinderStep.REGISTRY -> listOf(SERVICE_TOOL, "list")
-            BinderStep.DRIVER, BinderStep.LISTENER -> error("Unexpected helper command")
+            BinderStep.DRIVER, BinderStep.REGISTRY_DRIVER, BinderStep.POLICY, BinderStep.LISTENER -> error("Unexpected helper command")
         }
         return ProcessBuilder(args).directory(guest.root).apply {
             environment().apply {
@@ -196,6 +214,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                 layout(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(12), "$label · timed out")
                 layout(kmsg.length() <= LIMIT && children.all { it.out.length() + it.err.length() <= LIMIT },
                     "$label · output limit")
+                children.firstOrNull { it.step == BinderStep.POLICY }?.requireLive()
                 if (done()) return
                 if (log == null || !log.receive(diagnostics)) Thread.sleep(25)
             }
@@ -221,8 +240,8 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         }
     }
 
-    private fun Session.withDriver(block: (Child) -> Unit) {
-        start(BinderStep.DRIVER).use { driver ->
+    private fun Session.withDriver(registry: Boolean = false, block: (Child) -> Unit) {
+        start(if (registry) BinderStep.REGISTRY_DRIVER else BinderStep.DRIVER).use { driver ->
             waitFor("Starting private Binder driver") {
                 driver.requireLive()
                 File(dir, "binderfs/ready").isFile
@@ -280,17 +299,28 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         report += "servicemanager · android.os.IServiceManager replied"
     }
 
-    private fun Session.registry(driver: Child, server: Child) {
+    private fun Session.registry(driver: Child, server: Child, policy: Child) {
         start(BinderStep.REGISTRY).use { client ->
             waitFor("Reading the guest service registry") {
                 driver.requireLive()
                 server.requireLive()
                 !client.process.isAlive
             }
+            policy.requireLive()
             GuestRegistry.verifyList(client.result(), driver.process.isAlive && server.process.isAlive,
                 "Could not self register" in prefix(kmsg))
+            RegistryPolicy.verify(prefix(server.err), prefix(policy.out), complete = true)
         }
+        report += "Guest policy · client list and find verified"
         report += "Guest service list · manager [android.os.IServiceManager] · registration confirmed"
+    }
+
+    private fun Session.withPolicy(block: (Child) -> Unit) {
+        start(BinderStep.POLICY).use { policy ->
+            waitFor("Opening private registry policy") { prefix(policy.out) == "OD23_POLICY\n" }
+            block(policy)
+            policy.requireLive()
+        }
     }
 
     fun manager(linker: ManagerLinker, publish: (String, String) -> Unit, prepareClient: () -> Unit) {
@@ -302,34 +332,39 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
             report += "servicemanager · system libbinder.so and ${linker.bionicDir}/libc.so resolved"
             readReady(false)
             report += "Guest readiness property · initially absent"
-            withDriver { driver ->
-                start(BinderStep.LISTENER).use { receiver ->
-                    waitFor("Opening private readiness socket") {
-                        receiver.requireLive()
-                        prefix(receiver.out) == "OD22_LISTEN\n"
-                    }
-                    start(BinderStep.SERVICE, linker = linker).use { server ->
-                        inquire(driver, server)
-                        val message = prefix(kmsg)
-                        if ("Could not self register" in message) report += "Manager self-registration failed"
-                        layout("Failed to set servicemanager ready property" !in message,
-                            "Manager could not send the guest readiness property")
-                        waitFor("Checking the manager's readiness request") {
-                            driver.requireLive()
-                            server.requireLive()
-                            !receiver.process.isAlive
+            withDriver(registry = true) { driver ->
+                withPolicy { policy ->
+                    start(BinderStep.LISTENER).use { receiver ->
+                        waitFor("Opening private readiness socket") {
+                            receiver.requireLive()
+                            prefix(receiver.out) == "OD22_LISTEN\n"
                         }
-                        val received = receiver.result()
-                        checked(receiver.step, received)
-                        publish(prefix(server.err), received.text)
-                        report += "servicemanager · guest UID 1000 · host app identity unchanged"
-                        report += "Guest readiness property · request verified from live manager"
-                        readReady(true)
-                        server.requireLive()
-                        driver.requireLive()
-                        report += "Guest Bionic · servicemanager.ready=true read back"
-                        prepareClient()
-                        registry(driver, server)
+                        start(BinderStep.SERVICE, linker = linker).use { server ->
+                            inquire(driver, server)
+                            val message = prefix(kmsg)
+                            if ("Could not self register" in message) report += "Manager self-registration failed"
+                            layout("Failed to set servicemanager ready property" !in message,
+                                "Manager could not send the guest readiness property")
+                            waitFor("Checking the manager's readiness request") {
+                                driver.requireLive()
+                                server.requireLive()
+                                !receiver.process.isAlive
+                            }
+                            val received = receiver.result()
+                            checked(receiver.step, received)
+                            publish(prefix(server.err), received.text)
+                            report += "servicemanager · guest UID 1000 · host app identity unchanged"
+                            report += "Guest readiness property · request verified from live manager"
+                            readReady(true)
+                            server.requireLive()
+                            driver.requireLive()
+                            report += "Guest Bionic · servicemanager.ready=true read back"
+                            policy.requireLive()
+                            RegistryPolicy.verify(prefix(server.err), prefix(policy.out), complete = false)
+                            report += "Guest policy · manager add verified"
+                            prepareClient()
+                            registry(driver, server, policy)
+                        }
                     }
                 }
             }
