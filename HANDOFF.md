@@ -4,6 +4,20 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.27 · Three-part library versions
+
+**0.26 phone result.** On the repaired PD2309 image the native file, standalone Java and private Binder exchange tests passed. The framework reader identified `android.hidl.token@1.0-utils.so` at libgui entry seven and in four media libraries. It then rejected the 34-byte versioned name at DT_NEEDED entry 21 in `libcodec2_vndk.so`. This happened during preparation, before the framework linker listing, manager launch or Java tool.
+
+**Candidate.** Android 15 [lists a versioned buffer pool library for Codec2](https://github.com/aosp-mirror-neo/platform_frameworks_av/blob/android15-release/media/codec2/vndk/Android.bp#L100-L124). Its name, `libstagefright_bufferpool@2.0.1.so`, matches the length and failed rule. The [two-part and three-part names are separate modules](https://github.com/aosp-mirror-neo/platform_frameworks_av/blob/android15-release/media/module/bufferpool/2.0/Android.bp#L41-L65). Only the phone run can confirm the actual request and available file.
+
+**Change.** The reader accepts an optional numeric patch component after @major.minor. It preserves the full name for lookup. All three components have a five-digit limit, and the entire basename still has a 123-byte limit. Keep the qualifier, path, image, read-back and ARM64 checks. An unsupported version can report up to 32 masked characters showing its structure. Rejected names never enter the staging queue.
+
+**Reading the preview.** The first request for each of up to eight distinct helpers and eight three-part versions shows its original ELF position. A separate **Checked ARM64 ELF** line confirms that the requested file passed inspection in the temporary guest. The linker listing and Java tool still have separate checks. No changes to guest commands, permissions or service policy.
+
+**Synthetic coverage.** Generated EROFS and ext4 images use the candidate at position 21, include repeated helper requests, and require the exact file and its own versioned dependency. Another EROFS image replaces the requested file with a symlink to the older variant. Preparation must stop before writing the framework linker config. These tests use no phone files.
+
+**0.27 phone test pending.** Keep 0.5, leave 12 GB free and install the separate .test27 build. In Firmware choose the repaired PD2309 ZIP. Tap **Run framework test** once and keep the app open. Review **Copy preview** from **Preparing Android framework** onward, or record the first earlier failure. No new download or .vrom import is needed.
+
 ## 0.26 · Versioned helper libraries
 
 **0.25 phone result.** The repaired PD2309 input passed the image checks, native file test, standalone Java challenge and private two-process Binder exchange. The framework check read 84 dependencies in `libandroid_runtime.so`, including `android.hardware.camera.device@3.2.so`. It rejected the seventh DT_NEEDED entry in `libgui.so` at the version check. The manager had been prepared. This run never launched the manager or the framework tool.
@@ -14,7 +28,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Synthetic coverage.** The generated libgui record places the 31-byte AOSP example at entry seven after a duplicate. Both EROFS and ext4 fixtures require the helper and its unqualified interface to be staged read-only. Tests cover malformed qualifiers, repeated versions, length boundaries and a path separator at the same ordinal. These fixtures use no phone files.
 
-**0.26 phone test pending.** Keep 0.5 and leave 12 GB free. Install the independent .test26 build. In Firmware choose the same repaired PD2309 ZIP, tap **Run framework test** once and keep the app open. Review **Copy preview** from **Preparing Android framework** through the end. Look for the actual libgui entry and the first failure or final tool result. No uninstall, .vrom import or network needed.
+**Historical 0.26 steps.** See 0.27 for the result. Keep 0.5 and leave 12 GB free. Install the independent .test26 build. In Firmware choose the same repaired PD2309 ZIP, tap **Run framework test** once and keep the app open. Review **Copy preview** from **Preparing Android framework** through the end. Look for the actual libgui entry and the first failure or final tool result. No uninstall, .vrom import or network needed.
 
 ## 0.25 · Versioned Android libraries
 
@@ -372,7 +386,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the Android 15 framework tool and Java Binder lookup in 0.26. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the Android 15 framework tool and Java Binder lookup in 0.27. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

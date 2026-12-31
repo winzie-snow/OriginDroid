@@ -419,16 +419,25 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                     layout(libraries.size <= 512, "Too many app_process64 dependencies")
                 }
             }
-            var helpersShown = 0
+            // Keep separate, bounded samples so repeated helper requests cannot
+            // crowd out a three-part version. Record its first raw ELF position.
+            val helpers = mutableSetOf<String>()
+            val patches = mutableSetOf<String>()
             fun resolve(name: String, path: String) {
                 val elf = try {
                     TrialElf.read(output(path)) { index, dep ->
-                        if (helpersShown < 8 && '-' in dep.substringAfter('@', "")) {
+                        val version = dep.substringAfter('@', "").removeSuffix(".so")
+                        val sample = when {
+                            version.count { it == '.' } == 2 -> patches
+                            '-' in version -> helpers
+                            else -> return@read
+                        }
+                        if (sample.size < 8 && sample.add(dep)) {
                             report += "$name · DT_NEEDED #$index · ${dep.length} bytes · $dep"
-                            helpersShown++
                         }
                     }
                 } catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
+                if (name in patches || name in helpers) report += "Checked ARM64 ELF · $path"
                 if (name == "libandroid_runtime.so") {
                     val versioned = elf.needed.filter { '@' in it }
                     report += "$name · ${elf.needed.size} dependencies · ${versioned.size} versioned"

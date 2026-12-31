@@ -49,8 +49,12 @@ def record(path, deps=(), interp=b""):
     for i,name in enumerate(deps):
         struct.pack_into("<QQ",buf,256+16*i,1,len(strings))
         strings+=name.encode()+b"\0"
-    struct.pack_into("<4Q",buf,256+16*len(deps),5,0x2200,10,len(strings))
-    buf[512:512+len(strings)]=strings
+    # Large dependency lists can extend beyond the usual string table at 512.
+    dynamic_end=256+16*(len(deps)+3)
+    start=512 if dynamic_end<=512 and len(strings)<=256 else 1024
+    assert dynamic_end <= (768 if interp else start) and start+len(strings)<=len(buf)
+    struct.pack_into("<4Q",buf,256+16*len(deps),5,0x2000+start,10,len(strings))
+    buf[start:start+len(strings)]=strings
     (base/path).write_bytes(buf + (path.encode()+bytes(32))*2400)
 record("modules/system/bin/toybox",["libc.so","libone.so"],b"/system/bin/linker64")
 record("modules/system/lib64/libone.so",["libtwo.so"])
@@ -70,7 +74,7 @@ record("art/bin/dalvikvm64",["libnativehelper.so","libc.so"],b"/system/bin/linke
 record("modules/system/bin/servicemanager",["libbinder.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/bin/service",["libbinder.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/bin/app_process64",["libandroid_runtime.so","libbinder.so","libc.so"],b"/system/bin/linker64")
-record("modules/system/lib64/libandroid_runtime.so",["libart.so","libfixture_ext.so","libgui.so",
+record("modules/system/lib64/libandroid_runtime.so",["libart.so","libfixture_ext.so","libgui.so","libcodec2_vndk.so",
        "android.hardware.camera.device@3.2.so"])
 record("modules/system/lib64/android.hardware.camera.device@3.2.so",["android.hardware.camera.common@1.0.so"])
 record("modules/system/lib64/android.hardware.camera.common@1.0.so",["libc.so"])
@@ -80,6 +84,14 @@ record("modules/system/lib64/libgui.so",["libc.so","libm.so","libdl.so","libbind
        "libart.so","libc.so","android.hidl.token@1.0-utils.so"])
 record("modules/system/lib64/android.hidl.token@1.0-utils.so",["android.hidl.token@1.0.so"])
 record("modules/system/lib64/android.hidl.token@1.0.so",["libc.so"])
+# AOSP's exact buffer pool name, at the ordinal and length from the 0.26 report.
+# Deliberately repeat a helper, and include an older, unrequested interface.
+record("modules/system/lib64/libcodec2_vndk.so",
+       ["libc.so","libm.so","libdl.so","libbinder.so","android.hidl.token@1.0-utils.so"]*4 +
+       ["libstagefright_bufferpool@2.0.1.so"])
+record("modules/system/lib64/libstagefright_bufferpool@2.0.1.so",["android.hardware.media.bufferpool@2.0.so"])
+record("modules/system/lib64/android.hardware.media.bufferpool@2.0.so",["libc.so"])
+record("modules/system/lib64/libstagefright_bufferpool@2.0.so",["libc.so"])
 (base/"modules/system_ext/lib64").mkdir(parents=True)
 record("modules/system_ext/lib64/libfixture_ext.so",["libm.so"])
 (base/"modules/system/etc/init/servicemanager.rc").write_text(
@@ -186,6 +198,13 @@ mkfs.erofs -zlz4 "$dir/modules.erofs" "$dir/modules"
 mkfs.erofs -zlz4hc -C16384 "$dir/large.erofs" "$dir/modules"
 mkfs.erofs -Elegacy-compress -zlz4 "$dir/legacy.erofs" "$dir/modules"
 mke2fs -q -t ext4 -b 4096 -d "$dir/modules" -F "$dir/modules.ext4" 16384
+
+# A symlink to the old implementation must never satisfy the exact request.
+cp -a "$dir/modules" "$dir/codec"
+pool="$dir/codec/system/lib64/libstagefright_bufferpool@2.0.1.so"
+mv "$pool" "$dir/pool.elf"
+ln -s 'libstagefright_bufferpool@2.0.so' "$pool"
+mkfs.erofs -zlz4 "$dir/codec-symlink.erofs" "$dir/codec"
 
 # Change only the service's ELF record and its boot-time runtime. Keep the
 # ordinary runtime APEX present to catch accidental fallback to its libc.

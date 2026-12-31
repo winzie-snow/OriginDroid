@@ -9,11 +9,23 @@ import java.nio.ByteBuffer
  * depending on section names, which may have been stripped from a device build. */
 internal data class TrialElf(val interpreter: String?, val needed: Set<String>, val entry: Boolean) {
     companion object {
-        // HIDL helpers can qualify the numeric ABI, e.g. android.hidl.token@1.0-utils.so.
-        // Each dash must introduce a nonempty qualifier. Count everything in the 120-byte stem.
+        // Android uses both two-part interface versions and three-part library versions.
+        // All digits and dash-separated qualifiers count towards the 120-byte stem limit.
         val libraryName = Regex(
-            """(?=.{4,123}\z)(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:@[0-9]{1,5}\.[0-9]{1,5}(?:-[A-Za-z0-9][A-Za-z0-9_]*)*)?\.so"""
+            """(?=.{4,123}\z)(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:@[0-9]{1,5}(?:\.[0-9]{1,5}){1,2}(?:-[A-Za-z0-9][A-Za-z0-9_]*)*)?\.so"""
         )
+
+        // Show the structure of an unsupported version without disclosing its text.
+        private fun versionShape(name: String): String = buildString {
+            val version = name.substringAfter('@').removeSuffix(".so")
+            append('@')
+            for (ch in version.take(32)) append(when (ch) {
+                in '0'..'9' -> '#'
+                '.', '-', '_', '+' -> ch
+                else -> 'x'
+            })
+            if (version.length > 32) append('…')
+        }
 
         private fun dependency(window: ByteBuffer, number: Int): String {
             val tag = "DT_NEEDED #$number"
@@ -34,7 +46,7 @@ internal data class TrialElf(val interpreter: String?, val needed: Set<String>, 
                 ".." in name -> "repeated dots"
                 name.first() in "+.-@" -> "invalid first character"
                 name.count { it == '@' } > 1 -> "multiple @ markers"
-                '@' in name -> "expected @major.minor with optional -qualifiers before .so"
+                '@' in name -> "expected @major.minor[.patch] with optional -qualifiers · shape ${versionShape(name)}"
                 else -> "invalid basename"
             }
             throw LayoutError("$tag · $end bytes · $reason")

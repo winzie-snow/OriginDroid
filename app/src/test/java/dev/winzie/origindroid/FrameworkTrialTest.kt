@@ -131,45 +131,70 @@ class FrameworkTrialTest {
         assertThrows(LayoutError::class.java) { GuestRegistry.snapshot(pid, msg.replace("120", "222"), true) }
     }
 
-    @Test fun stageVerifiedModulesExtensionAndBootJarsOnBothFilesystems() {
+    private fun withFramework(image: String, check: (TrialStager.Framework, File, List<String>) -> Unit) {
         val path = System.getenv("ORIGIN_FS_FIXTURES")
         assumeTrue(!path.isNullOrBlank())
         val fixtures = File(requireNotNull(path))
         val base = folder.newFolder()
-        for (format in listOf("erofs", "ext4")) {
-            Arm64Trial.inWorkspace(base) { dir ->
-                File(fixtures, "modules.$format").inputStream().use { input ->
-                    val tree = ImageTree.open(RawImage(input.channel, true), true)
-                    val lines = mutableListOf<String>()
-                    val stager = TrialStager(dir, lines) {}
-                    val guest = stager.prepare(tree)
-                    stager.prepareArt(tree, "dex\n039\u0000".toByteArray() + ByteArray(104), true)
-                    stager.prepareBinder(tree, File(fixtures, "probe.elf").readBytes())
-                    stager.prepareManager(tree, "fixture".toByteArray())
-                    val framework = stager.Framework(tree, null)
-                    assertFalse(File(guest.root, APP_PROCESS).exists())
-                    framework.nativeFiles()
-                    assertTrue("libandroid_runtime.so needs android.hardware.camera.device@3.2.so" in lines)
-                    assertEquals(1, lines.count {
-                        it == "libgui.so · DT_NEEDED #7 · 31 bytes · android.hidl.token@1.0-utils.so"
-                    })
-                    assertTrue(lines.any { it.startsWith("app_process64 · ") && it.endsWith("4 versioned") })
-                    assertEquals(jars, framework.bootJars())
-                    for (name in jars + listOf(APP_PROCESS, "/system_ext/lib64/libfixture_ext.so",
-                        "/system/lib64/android.hardware.camera.device@3.2.so",
-                        "/system/lib64/android.hardware.camera.common@1.0.so",
-                        "/system/lib64/libgui.so", "/system/lib64/android.hidl.token@1.0-utils.so",
-                        "/system/lib64/android.hidl.token@1.0.so",
-                        "/system/framework/framework-res.apk", "$APP_CONFIG/ld.config.txt")) {
-                        val file = File(guest.root, name)
-                        assertTrue(name, file.isFile)
-                        assertFalse(Files.getPosixFilePermissions(file.toPath()).any { it.name.endsWith("WRITE") })
-                    }
-                    assertFalse(File(guest.root, "/system/bin/init").exists())
-                    assertFalse(File(guest.root, "/dev/__properties__").exists())
-                }
+        Arm64Trial.inWorkspace(base) { dir ->
+            File(fixtures, image).inputStream().use { input ->
+                val tree = ImageTree.open(RawImage(input.channel, true), true)
+                val lines = mutableListOf<String>()
+                val stager = TrialStager(dir, lines) {}
+                val guest = stager.prepare(tree)
+                stager.prepareArt(tree, "dex\n039\u0000".toByteArray() + ByteArray(104), true)
+                stager.prepareBinder(tree, File(fixtures, "probe.elf").readBytes())
+                stager.prepareManager(tree, "fixture".toByteArray())
+                assertFalse(File(guest.root, APP_PROCESS).exists())
+                check(stager.Framework(tree, null), guest.root, lines)
             }
-            assertTrue(base.listFiles()!!.isEmpty())
+        }
+        assertTrue(base.listFiles()!!.isEmpty())
+    }
+
+    private val pool = "libstagefright_bufferpool@2.0.1.so"
+    private val request = "libcodec2_vndk.so · DT_NEEDED #21 · 34 bytes · $pool"
+    private val checked = "Checked ARM64 ELF · /system/lib64/$pool"
+
+    @Test fun neverSubstitutesAnOlderLibraryOrFollowsAnImageSymlink() {
+        withFramework("codec-symlink.erofs") { framework, root, lines ->
+            val failure = assertThrows(LayoutError::class.java) { framework.nativeFiles() }
+            assertEquals("Incomplete app_process64 library set", failure.message)
+            assertTrue(request in lines)
+            assertTrue("libcodec2_vndk.so needs $pool" in lines)
+            assertFalse(checked in lines)
+            assertFalse(File(root, "/system/lib64/$pool").exists())
+            assertFalse(File(root, "/system/lib64/libstagefright_bufferpool@2.0.so").exists())
+            assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
+        }
+    }
+
+    @Test fun stageVerifiedModulesExtensionAndBootJarsOnBothFilesystems() {
+        for (format in listOf("erofs", "ext4")) {
+            withFramework("modules.$format") { framework, root, lines ->
+                framework.nativeFiles()
+                assertTrue("libandroid_runtime.so needs android.hardware.camera.device@3.2.so" in lines)
+                assertEquals(listOf("libgui.so · DT_NEEDED #7 · 31 bytes · android.hidl.token@1.0-utils.so",
+                    request), lines.filter { "DT_NEEDED #" in it })
+                assertTrue(lines.indexOf(checked) > lines.indexOf(request))
+                assertFalse(File(root, "/system/lib64/libstagefright_bufferpool@2.0.so").exists())
+                assertTrue(lines.any { it.startsWith("app_process64 · ") && it.endsWith("6 versioned") })
+                assertEquals(jars, framework.bootJars())
+                for (name in jars + listOf(APP_PROCESS, "/system_ext/lib64/libfixture_ext.so",
+                    "/system/lib64/android.hardware.camera.device@3.2.so",
+                    "/system/lib64/android.hardware.camera.common@1.0.so",
+                    "/system/lib64/libgui.so", "/system/lib64/android.hidl.token@1.0-utils.so",
+                    "/system/lib64/android.hidl.token@1.0.so",
+                    "/system/lib64/libcodec2_vndk.so", "/system/lib64/$pool",
+                    "/system/lib64/android.hardware.media.bufferpool@2.0.so",
+                    "/system/framework/framework-res.apk", "$APP_CONFIG/ld.config.txt")) {
+                    val file = File(root, name)
+                    assertTrue(name, file.isFile)
+                    assertFalse(Files.getPosixFilePermissions(file.toPath()).any { it.name.endsWith("WRITE") })
+                }
+                assertFalse(File(root, "/system/bin/init").exists())
+                assertFalse(File(root, "/dev/__properties__").exists())
+            }
         }
     }
 }

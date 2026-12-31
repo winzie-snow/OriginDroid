@@ -72,7 +72,7 @@ class Arm64TrialTest {
             "a".repeat(120) + ".so", "b".repeat(116) + version)) {
             assertTrue(name, TrialElf.libraryName.matches(name))
         }
-        for (name in listOf("@1.0.so", "a@.0.so", "a@2.so", "a@1.2.3.so", "a@1.2@3.4.so",
+        for (name in listOf("@1.0.so", "a@.0.so", "a@2.so", "a@1.2.3.4.so", "a@1.2@3.4.so",
             "a@b.so", "a@1.0.so.1", "a@1.0/other.so", "a@1.0:other.so", "a@1.0.so\n",
             "../android.hardware.camera.device$version", "/system/lib64/libc.so", ".so", "a..b.so",
             "a\u0000.so", "á@1.0.so", "a".repeat(121) + ".so", "b".repeat(117) + version)) {
@@ -89,10 +89,37 @@ class Arm64TrialTest {
         for (name in listOf("a@1.0-.so", "a@1.0--utils.so", "a@1.0-utils-.so", "a@1.0-utils.foo.so",
             "a@1.0-utils@2.0.so", "a@1.0-utils/other.so", "a@1.0-utils:other.so", "a@1.0-utils\\other.so",
             "a@1.0-../utils.so", "a@1.0-utils\u0000.so", "a@1.0-util\ns.so", "a@1.0-útíls.so",
-            "a@1-utils.so", "a@1.0utils.so", "a@1.000000-utils.so", "a@1.0.0-utils.so",
+            "a@1-utils.so", "a@1.0utils.so", "a@1.000000-utils.so", "a@1.0.0.1-utils.so",
             "x".repeat(124 - suffix.length) + suffix)) {
             assertFalse(name, TrialElf.libraryName.matches(name))
         }
+    }
+
+    @Test fun acceptsAnOptionalNumericPatchAndPreservesTheFullFilename() {
+        val suffix = "@2.0.1.so"
+        for (name in listOf("libstagefright_bufferpool$suffix", "a@1.2.3.so", "a@1.0.0-utils.so",
+            "vendor.codec@12345.12345.12345-impl-v2_core.so", "a".repeat(123 - suffix.length) + suffix)) {
+            assertTrue(name, TrialElf.libraryName.matches(name))
+        }
+        for (name in listOf("lib@2.0..so", "lib@2.0.x.so", "lib@2.0.123456.so", "lib@2.0.1@2.0.so",
+            "lib@2.0.-1.so", "lib@2.0.1-.so", "lib@2.0.1--utils.so", "lib@2.0.1+build.so",
+            "lib@2.0.1.so.1", "lib@2.0.1/alt.so", "lib@2.0.1:alt.so", "lib@2.0.1\n.so",
+            "lib@2.0.1-../alt.so", "lib@2.0.1\u0000.so", "a".repeat(124 - suffix.length) + suffix)) {
+            assertFalse(name, TrialElf.libraryName.matches(name))
+        }
+    }
+
+    @Test fun readsPatchVersionAtEntry21AfterDuplicateRequests() {
+        val entries = mutableListOf<Pair<Int, String>>()
+        val elf = TrialElf.read(fixture("modules/system/lib64/libcodec2_vndk.so")) { i, dep ->
+            entries += i to dep
+        }
+        val name = "libstagefright_bufferpool@2.0.1.so"
+        assertEquals(34, name.length)
+        assertEquals(21, entries.size)
+        assertEquals(21 to name, entries.last())
+        assertTrue(name in elf.needed)
+        assertFalse("libstagefright_bufferpool@2.0.so" in elf.needed)
     }
 
     @Test fun reportsOnlyValidatedEntriesAndKeepsTheOriginalDynamicTableIndex() {
@@ -141,6 +168,10 @@ class Arm64TrialTest {
         }
         rejected("../private.so", "byte 0x2f at offset 2")
         rejected("private@host.so", "@major.minor")
+        rejected("lib@12.0.1.2-private.so", "shape @##.#.#.#-xxxxxxx")
+        rejected("lib@1.0.abcdef-private.so", "shape @#.#.xxxxxx-xxxxxxx")
+        rejected("lib@2.0.1@private.so", "multiple @ markers")
+        rejected("lib@2.0.1/private.so", "byte 0x2f at offset 9")
         rejected("private\nbad.so", "byte 0x0a at offset 7")
         rejected("private.so.1", "missing .so suffix")
         rejected("private" + "a".repeat(120) + ".so", "exceeds 123 bytes")
