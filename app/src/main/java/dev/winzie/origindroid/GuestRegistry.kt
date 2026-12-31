@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.winzie.origindroid
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+internal const val SERVICE_TOOL = "/system/bin/service"
+
+/** Evidence for a single manager in the private, short-lived trial. No host
+ * property access, init script execution, service creation or boot state. */
+internal object GuestRegistry {
+    private val whitespace = Regex("""\s+""")
+    private val loaderPid = Regex("""OD22_MANAGER ([1-9][0-9]{0,8})""")
+    private val request = Regex("""OD22_LISTEN\nOD22_SET ([1-9][0-9]{0,8}) (servicemanager\.ready)=(true)\n""")
+
+    // Select exactly one known command and primary role. Never interpret
+    // additional init commands, group memberships or image arguments.
+    fun checkRole(rc: String) {
+        val lines = rc.lineSequence().map { it.substringBefore('#').trim() }
+            .filter { it.isNotEmpty() }.map { it.split(whitespace) }.toList()
+        val start = lines.indices.singleOrNull {
+            lines[it].take(2) == listOf("service", "servicemanager")
+        } ?: throw LayoutError("Expected one servicemanager rc declaration")
+        layout(lines[start] == listOf("service", "servicemanager", MANAGER),
+            "Unrecognized servicemanager rc command")
+        val stanza = lines.drop(start + 1).takeWhile { it.first() !in setOf("service", "on", "import") }
+        val user = stanza.singleOrNull { it.first() == "user" }
+        val group = stanza.singleOrNull { it.first() == "group" }
+        val system = setOf("1000", "system")
+        layout(user?.size == 2 && user[1] in system && group?.getOrNull(1) in system,
+            "servicemanager rc · system user and primary group unconfirmed")
+    }
+
+    // The fixed manager emits its real PID before the user-space ELF handoff.
+    // Compare it with kernel peer credentials, never include it in reports.
+    fun snapshot(loader: String, received: String): ByteArray {
+        val pid = loader.lineSequence().mapNotNull { loaderPid.matchEntire(it)?.groupValues?.get(1) }
+            .singleOrNull() ?: throw LayoutError("Manager process identity unconfirmed")
+        val match = request.matchEntire(received) ?: throw LayoutError("Missing manager readiness request")
+        val (sender, key, value) = match.destructured
+        layout(sender == pid && sender.toInt() > 1, "Readiness request came from a different process")
+        return encode(key, value)
+    }
+
+    // Bionic's pre-split, read-only property area. A single received value
+    // for clients launched later. No other keys, setters or live updates.
+    private fun encode(key: String, value: String): ByteArray {
+        val header = 128
+        val out = ByteBuffer.allocate(128 * 1024).order(ByteOrder.LITTLE_ENDIAN)
+        out.putInt(4, 1) // area serial
+        out.putInt(8, 0x504f5250)
+        out.putInt(12, 0xfc6ed0ab.toInt())
+        fun align(n: Int) = (n + 3) and -4
+        fun text(at: Int, s: String) {
+            out.position(header + at)
+            out.put(s.toByteArray(Charsets.US_ASCII))
+        }
+        var next = 20 + 92 // empty root node and Bionic's dirty backup area
+        var node = 0
+        for (part in key.split('.')) {
+            out.putInt(header + node + 16, next) // first child, relative to data
+            node = next
+            out.putInt(header + node, part.length)
+            text(node + 20, part)
+            next += align(20 + part.length + 1)
+        }
+        out.putInt(header + node + 4, next) // prop_info
+        out.putInt(header + next, value.length shl 24)
+        text(next + 4, value)
+        text(next + 96, key)
+        out.putInt(0, next + align(96 + key.length + 1))
+        return out.array()
+    }
+
+    fun verifyRead(result: TrialResult, published: Boolean) {
+        val expected = if (published) "OD22_READ true" else "OD22_UNSET"
+        layout(result.exit == 0 && !result.configRejected() && result.text.trimEnd() == expected,
+            if (published) "Guest Bionic did not read back servicemanager.ready"
+            else "Cannot confirm an empty guest property area")
+    }
+
+    fun verifyList(result: TrialResult, live: Boolean, managerFailed: Boolean) {
+        layout(live, "Manager or private driver stopped during service list")
+        layout(result.exit == 0 && !result.configRejected(), "Guest service list · ${result.hint()}")
+        val rows = result.text.trimEnd().lines()
+        layout(rows.firstOrNull() != "Found 0 services:", "Guest service list returned zero entries")
+        layout(rows.size == 2 && rows[0] == "Found 1 services:" &&
+            rows[1].split(whitespace) == listOf("0", "manager:", "[android.os.IServiceManager]"),
+            "Guest service list · exact manager entry and interface unconfirmed")
+        layout(!managerFailed, "Registry result conflicts with the manager error")
+    }
+}

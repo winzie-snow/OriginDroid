@@ -94,7 +94,7 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test21")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test22")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
@@ -158,7 +158,7 @@ private fun App(model: GuestModel) {
                             when {
                                 trial == null -> Inventory.inspect(input.channel, context.cacheDir, show)
                                 original.preview.trialSource != trial ||
-                                    context.packageName != "dev.winzie.origindroid.runtime.test21" ||
+                                    context.packageName != "dev.winzie.origindroid.runtime.test22" ||
                                     android.system.Os.getuid() != android.system.Os.geteuid() ||
                                     android.system.Os.getuid() % 100000 !in 10000..19999 ||
                                     !android.os.Process.is64Bit() || "arm64-v8a" !in Build.SUPPORTED_64_BIT_ABIS ->
@@ -273,7 +273,7 @@ private fun App(model: GuestModel) {
                                 } else if (selected != null) {
                                     firmware?.preview?.trialSource?.let { source ->
                                         val available = !guest.active && guest.stage != Stage.IMPORTING
-                                        Text("The Binder test runs the file and Java checks, then tests private messaging and starts the ZIP’s service manager briefly. No launcher starts. Allow 11 GB free and keep the app open.")
+                                        Text("The Binder test runs the file and Java checks, then starts the ZIP’s service manager briefly and checks its private registry. No launcher starts. Allow 11 GB free and keep the app open.")
                                         if (!available) Text("Finish importing or stop Android 13 first.")
                                         Button(onClick = { selected?.let { checkImages(it, trial = source, binder = true) } },
                                             enabled = !busy && available) { Text("Run Binder test") }

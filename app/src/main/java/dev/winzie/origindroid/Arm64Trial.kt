@@ -202,7 +202,7 @@ internal object Arm64Trial {
     @Synchronized
     internal fun <T> inWorkspace(base: File, block: (File) -> T): T {
         // Keep the private log socket within sockaddr_un.sun_path on Android.
-        val work = File(base, "od21")
+        val work = File(base, "od22")
         clear(work)
         layout(work.mkdir(), "Cannot create private trial space")
         return try { block(work) } finally { clear(work) }
@@ -212,7 +212,7 @@ internal object Arm64Trial {
             progress: (String) -> Unit, probe: ByteArray? = null, binder: ByteArray? = null): List<String> {
         require(binder == null || probe != null)
         val kind = if (binder != null) "Binder" else if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.21 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.22 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -232,7 +232,7 @@ internal object Arm64Trial {
                             trial.exchange()
                             report += "Preparing guest servicemanager"
                             val linker = stager.prepareManager(tree, BinderTrial.currentContext())
-                            trial.manager(linker)
+                            trial.manager(linker, stager::publishReady) { stager.prepareRegistryClient(tree) }
                         }
                     }
                 }

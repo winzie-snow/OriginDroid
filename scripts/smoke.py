@@ -8,6 +8,7 @@ import sys
 import tempfile
 from native_tools import stage
 from test_binder import smoke_binder
+from test_registry import build_receiver, check_messages, smoke_registry
 
 source = Path(sys.argv[1] if len(sys.argv) > 1 else "third_party/wayondroid")
 display = source / "app/src/main/cpp/display"
@@ -29,6 +30,10 @@ print("Actual pinned software display and input parser passed with synthetic pix
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     stage(source, root)
+    if "--fixture-copy" in sys.argv:
+        build_receiver(root)  # Restricted runners can compile but cannot bind sockets.
+    else:
+        check_messages(root)
     engine = root / "tawcroot"
     flags = ["cc", "-std=gnu11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror",
              "-I", engine / "include"]
@@ -106,3 +111,4 @@ with tempfile.TemporaryDirectory() as directory:
         assert normal == guest("/system/bin/sha256sum", path)
         print("Service-only config bind passed. Other processes retain the original config.")
         smoke_binder(engine, loader, fs)
+        smoke_registry(loader, fs)

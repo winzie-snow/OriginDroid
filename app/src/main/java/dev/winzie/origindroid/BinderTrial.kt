@@ -11,7 +11,8 @@ internal const val BINDER_PROBE = "/system/bin/origin-binder"
 
 internal enum class BinderStep(val label: String) {
     DRIVER("Private binderd"), PEER("Binder peer"), CLIENT("Binder client"),
-    LIST("servicemanager dependencies"), SERVICE("servicemanager"), QUERY("Manager inquiry")
+    LIST("servicemanager dependencies"), SERVICE("servicemanager"), QUERY("Manager inquiry"),
+    LISTENER("Private readiness socket"), READ("Guest property reader"), REGISTRY("Guest service list")
 }
 
 /** A short-lived driver per test, with no connection to the phone's Binder.
@@ -42,6 +43,14 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                 return
             }
             val reason = when {
+                step == BinderStep.LISTENER -> when (result.exit) {
+                    41, 42 -> "could not listen in the guest directory"
+                    43 -> "no manager property request"
+                    44, 45 -> "peer identity unavailable"
+                    46, 47 -> "unrecognized readiness request"
+                    else -> result.hint()
+                }
+                step == BinderStep.SERVICE && result.exit == 98 -> "could not prepare the private process label"
                 step !in setOf(BinderStep.CLIENT, BinderStep.QUERY, BinderStep.PEER) -> result.hint()
                 else -> when (result.exit) {
                     11 -> "no private Binder socket"
@@ -110,14 +119,19 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                          linker: ManagerLinker? = null): ProcessBuilder {
         require(if (step == BinderStep.CLIENT) challenge.matches(nonce) else nonce.isEmpty())
         require((linker != null) == (step == BinderStep.LIST || step == BinderStep.SERVICE))
-        if (step == BinderStep.DRIVER) {
-            return ProcessBuilder(File(lib, "liborigin_engine.so").absolutePath, "--trial-binderd")
-                .directory(dir).apply { environment().clear() }
+        if (step == BinderStep.DRIVER || step == BinderStep.LISTENER) {
+            val driver = step == BinderStep.DRIVER
+            val mode = if (driver) "--trial-binderd" else "--trial-ready"
+            return ProcessBuilder(File(lib, "liborigin_engine.so").absolutePath, mode)
+                .directory(if (driver) dir else guest.root).apply { environment().clear() }
         }
         val args = mutableListOf(File(lib, "libtawcroot.so").absolutePath, "-r", guest.root.absolutePath,
             "--host-user", "-b", "/dev/urandom:/dev/urandom:ro")
-        if (step != BinderStep.LIST)
+        if (step != BinderStep.LIST && step != BinderStep.READ)
             args += listOf("-b", File(dir, "binderfs").absolutePath + ":/dev/binderfs")
+        // Android's property reader expects guest filesystem ownership. The
+        // engine records virtual owners inside the disposable trial only.
+        if (step == BinderStep.READ || step == BinderStep.REGISTRY) args += "--owners"
         if (linker == ManagerLinker.BOOTSTRAP)
             args += listOf("-b", File(guest.root, BOOT_CONFIG_DIR).absolutePath + ":/linkerconfig:ro")
         if (step == BinderStep.SERVICE) args += "--service-trial"
@@ -128,7 +142,9 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
             BinderStep.PEER -> listOf(BINDER_PROBE, "peer")
             BinderStep.CLIENT -> listOf(BINDER_PROBE, "client", nonce)
             BinderStep.QUERY -> listOf(BINDER_PROBE, "manager")
-            BinderStep.DRIVER -> error("Unexpected driver command")
+            BinderStep.READ -> listOf(BINDER_PROBE, "read-ready")
+            BinderStep.REGISTRY -> listOf(SERVICE_TOOL, "list")
+            BinderStep.DRIVER, BinderStep.LISTENER -> error("Unexpected helper command")
         }
         return ProcessBuilder(args).directory(guest.root).apply {
             environment().apply {
@@ -241,35 +257,83 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         report += "Private Binder · two guest processes · fresh reply verified · both exited 0"
     }
 
-    fun manager(linker: ManagerLinker) {
+    private fun Session.readReady(published: Boolean) {
+        start(BinderStep.READ).use { reader ->
+            waitFor("Reading the guest property area") { !reader.process.isAlive }
+            checked(reader.step, reader.result())
+            GuestRegistry.verifyRead(reader.result(), published)
+        }
+    }
+
+    private fun Session.inquire(driver: Child, server: Child) {
+        start(BinderStep.QUERY).use { query ->
+            waitFor("Waiting for Android's service manager") {
+                driver.requireLive()
+                server.requireLive()
+                !query.process.isAlive
+            }
+            val reply = query.result()
+            if (reply.text.lineSequence().firstOrNull() == "OD20_PONG")
+                report += "servicemanager · ping answered"
+            checkManager(reply, driver.process.isAlive && server.process.isAlive)
+        }
+        report += "servicemanager · android.os.IServiceManager replied"
+    }
+
+    private fun Session.registry(driver: Child, server: Child) {
+        start(BinderStep.REGISTRY).use { client ->
+            waitFor("Reading the guest service registry") {
+                driver.requireLive()
+                server.requireLive()
+                !client.process.isAlive
+            }
+            GuestRegistry.verifyList(client.result(), driver.process.isAlive && server.process.isAlive,
+                "Could not self register" in prefix(kmsg))
+        }
+        report += "Guest service list · manager [android.os.IServiceManager] · registration confirmed"
+    }
+
+    fun manager(linker: ManagerLinker, publish: (String, String) -> Unit, prepareClient: () -> Unit) {
         session("manager") {
             start(BinderStep.LIST, linker = linker).use { listing ->
                 waitFor("Checking servicemanager libraries") { !listing.process.isAlive }
                 checkListing(listing.result(), linker)
             }
             report += "servicemanager · system libbinder.so and ${linker.bionicDir}/libc.so resolved"
+            readReady(false)
+            report += "Guest readiness property · initially absent"
             withDriver { driver ->
-                start(BinderStep.SERVICE, linker = linker).use { server ->
-                    report += "servicemanager · process launched · awaiting Binder reply"
-                    start(BinderStep.QUERY).use { query ->
-                        waitFor("Waiting for Android's service manager") {
+                start(BinderStep.LISTENER).use { receiver ->
+                    waitFor("Opening private readiness socket") {
+                        receiver.requireLive()
+                        prefix(receiver.out) == "OD22_LISTEN\n"
+                    }
+                    start(BinderStep.SERVICE, linker = linker).use { server ->
+                        inquire(driver, server)
+                        val message = prefix(kmsg)
+                        if ("Could not self register" in message) report += "Manager self-registration failed"
+                        layout("Failed to set servicemanager ready property" !in message,
+                            "Manager could not send the guest readiness property")
+                        waitFor("Checking the manager's readiness request") {
                             driver.requireLive()
                             server.requireLive()
-                            !query.process.isAlive
+                            !receiver.process.isAlive
                         }
-                        val reply = query.result()
-                        if (reply.text.lineSequence().firstOrNull() == "OD20_PONG")
-                            report += "servicemanager · ping answered"
-                        checkManager(reply, driver.process.isAlive && server.process.isAlive)
+                        val received = receiver.result()
+                        checked(receiver.step, received)
+                        publish(prefix(server.err), received.text)
+                        report += "servicemanager · guest UID 1000 · host app identity unchanged"
+                        report += "Guest readiness property · request verified from live manager"
+                        readReady(true)
+                        server.requireLive()
+                        driver.requireLive()
+                        report += "Guest Bionic · servicemanager.ready=true read back"
+                        prepareClient()
+                        registry(driver, server)
                     }
                 }
             }
         }
-        report += "servicemanager · android.os.IServiceManager replied · test processes stopped"
-        val message = prefix(kmsg)
-        report += if ("Could not self register" in message) "Manager self-registration failed"
-            else "Manager self-registration and other services unverified"
-        if ("Failed to set servicemanager ready property" in message)
-            report += "Guest readiness property unavailable"
+        report += "Registry test passed · test processes stopped"
     }
 }

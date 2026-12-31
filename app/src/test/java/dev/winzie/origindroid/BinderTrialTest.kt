@@ -62,16 +62,20 @@ class BinderTrialTest {
             val builder = trial.command(step, session, if (step == BinderStep.CLIENT) nonce else "", link)
             val args = builder.command()
             assertFalse(builder.environment().keys.any { it.startsWith("LD_") })
-            if (step == BinderStep.DRIVER) {
-                assertEquals(session, builder.directory())
-                assertEquals(listOf(File(lib, "liborigin_engine.so").absolutePath, "--trial-binderd"), args)
+            if (step == BinderStep.DRIVER || step == BinderStep.LISTENER) {
+                val driver = step == BinderStep.DRIVER
+                assertEquals(if (driver) session else guest.root, builder.directory())
+                assertEquals(listOf(File(lib, "liborigin_engine.so").absolutePath,
+                    if (driver) "--trial-binderd" else "--trial-ready"), args)
                 continue
             }
             assertEquals(guest.root, builder.directory())
             assertEquals("--host-user", args[3])
             assertEquals(step == BinderStep.SERVICE, "--service-trial" in args)
             assertEquals(step == BinderStep.CLIENT, nonce in args)
-            assertEquals(step != BinderStep.LIST, File(session, "binderfs").absolutePath + ":/dev/binderfs" in args)
+            assertEquals(step != BinderStep.LIST && step != BinderStep.READ,
+                File(session, "binderfs").absolutePath + ":/dev/binderfs" in args)
+            assertEquals(step == BinderStep.READ || step == BinderStep.REGISTRY, "--owners" in args)
             assertFalse(args.any { it in listOf("--init", "--all-caps", "su", "/dev/binder") ||
                 it.startsWith("/proc:") || it.startsWith("/sys:") })
             val cmd = args.drop(args.indexOf("--") + 1)
@@ -81,6 +85,9 @@ class BinderTrialTest {
                 BinderStep.QUERY -> assertEquals(listOf(BINDER_PROBE, "manager"), cmd)
                 BinderStep.PEER -> assertEquals(listOf(BINDER_PROBE, "peer"), cmd)
                 BinderStep.CLIENT -> assertEquals(listOf(BINDER_PROBE, "client", nonce), cmd)
+                BinderStep.READ -> assertEquals(listOf(BINDER_PROBE, "read-ready"), cmd)
+                BinderStep.REGISTRY -> assertEquals(listOf(SERVICE_TOOL, "list"), cmd)
+                BinderStep.DRIVER, BinderStep.LISTENER -> fail()
             }
         }
         assertThrows(IllegalArgumentException::class.java) { trial.command(BinderStep.CLIENT, session, "short") }
@@ -116,6 +123,15 @@ class BinderTrialTest {
                             assertFalse(File(root, MANAGER).exists())
                             assertFalse(File(root, "system/lib64/libbinder.so").exists())
                             assertEquals(ManagerLinker.SYSTEM, stager.prepareManager(tree, context.toByteArray()))
+                            val area = File(root, "dev/__properties__")
+                            assertFalse(area.exists())
+                            val request = "OD22_LISTEN\nOD22_SET 512 servicemanager.ready=true\n"
+                            stager.publishReady("OD22_MANAGER 512\n", request)
+                            assertEquals(131072L, area.length())
+                            assertFalse(Files.getPosixFilePermissions(area.toPath()).any { it.name.endsWith("_WRITE") })
+                            assertThrows(LayoutError::class.java) { stager.publishReady("OD22_MANAGER 512\n", request) }
+                            stager.prepareRegistryClient(tree)
+                            assertTrue(File(root, SERVICE_TOOL).isFile)
                             assertFalse(File(root, BOOT_LINKER).exists())
                             for (file in listOf(MANAGER, BINDER_PROBE, "system/lib64/libbinder.so",
                                 "system/lib64/libsmdep.so", "system/etc/selinux/plat_service_contexts")) {

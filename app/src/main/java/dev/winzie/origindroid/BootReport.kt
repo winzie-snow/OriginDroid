@@ -183,7 +183,7 @@ class BootReport(private val guest: File, private val reports: File, private val
                 }
         }
         val text = buildString {
-            appendLine("OriginDroid 0.21 · Wayondroid 99f64b1 · ARM64 · rootless")
+            appendLine("OriginDroid 0.22 · Wayondroid 99f64b1 · ARM64 · rootless")
             appendLine("Host $host · Guest Android 13 · 576 × 1280 at 60 Hz")
             appendLine("Session ${Instant.ofEpochMilli(started)}")
             if (sawAbort) appendLine("Zygote received SIGABRT")

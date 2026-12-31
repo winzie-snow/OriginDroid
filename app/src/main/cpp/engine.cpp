@@ -2,6 +2,7 @@
 // A single same-UID child. stdin accepts only touch, two fixed crash probes and stop.
 // No shell protocol or external control socket.
 #include "rootless/rootless_instance.h"
+#include "trial_ready.h"
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -71,10 +72,14 @@ int main(int argc, char** argv) {
         return failure("An ordinary Android app identity is required.");
     // Separate diagnostic process, with a private working directory. exec
     // preserves our PID and parent-death signal for reliable cleanup.
-    if (argc == 2 && !strcmp(argv[1], "--trial-binderd")) {
+    if (argc == 2 && (!strcmp(argv[1], "--trial-binderd") || !strcmp(argv[1], "--trial-ready"))) {
         if (getuid() % 100000 > 19999) return failure("Expected the ordinary app identity.");
         const pid_t parent = getppid();
         if (parent <= 1 || prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) return 2;
+        if (!strcmp(argv[1], "--trial-ready")) {
+            umask(077);
+            return trial_ready();
+        }
         char path[PATH_MAX];
         const ssize_t n = readlink("/proc/self/exe", path, sizeof(path));
         if (n <= 0 || n >= static_cast<ssize_t>(sizeof(path))) return 3;

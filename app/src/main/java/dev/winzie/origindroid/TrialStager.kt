@@ -244,6 +244,12 @@ internal class TrialStager(private val work: File, private val report: MutableLi
 
     fun prepareManager(tree: ImageTree, appContext: ByteArray): ManagerLinker {
         val base = if (tree.find("system")?.directory == true) "system/" else ""
+        val rc = listOf("etc/init/servicemanager.rc", "etc/init/hw/servicemanager.rc")
+            .mapNotNull { tree.find(base + it) }.singleOrNull()
+            ?: throw LayoutError("Expected one servicemanager.rc in system")
+        layout(rc.regular && rc.size in 1..65536L, "Unsupported servicemanager.rc")
+        GuestRegistry.checkRole(tree.readFile(rc, 0, rc.size.toInt()).toString(Charsets.UTF_8))
+        report += "servicemanager.rc · guest system user and group confirmed"
         copy(tree, base + "bin/servicemanager", MANAGER)
         val program = TrialElf.read(output(MANAGER))
         val linker = ManagerLinker.select(program, report)
@@ -272,6 +278,21 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         layout(output("/sys/fs/selinux").mkdirs() && output("/dev/kmsg").createNewFile(),
             "Cannot prepare private service files")
         return linker
+    }
+
+    fun prepareRegistryClient(tree: ImageTree) {
+        val base = if (tree.find("system")?.directory == true) "system/" else ""
+        copy(tree, base + "bin/service", SERVICE_TOOL)
+        val client = TrialElf.read(output(SERVICE_TOOL))
+        layout(client.entry && client.interpreter in setOf(INTERP, LINKER),
+            "Guest service client · unsupported entry or linker ${ManagerLinker.describe(client.interpreter)}")
+        val dependencies = resolveLibraries(tree, base, SERVICE_TOOL, client)
+        layout("libbinder.so" in dependencies, "Guest service client · libbinder.so unconfirmed")
+        report += "Guest service client · ARM64 · ${dependencies.size} libraries checked"
+    }
+
+    fun publishReady(loader: String, received: String) {
+        writeBytes("/dev/__properties__", GuestRegistry.snapshot(loader, received))
     }
 
     // A bootstrap executable must use the corresponding files from the

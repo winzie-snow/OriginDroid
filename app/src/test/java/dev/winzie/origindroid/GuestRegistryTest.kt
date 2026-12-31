@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.winzie.origindroid
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+class GuestRegistryTest {
+    private val rc = """
+        service servicemanager /system/bin/servicemanager
+            class core
+            user system
+            group system readproc # extra groups are never granted
+            onrestart restart zygote
+        on boot
+            setprop example ignored
+    """.trimIndent()
+    private val pid = "OD22_MANAGER 512\n"
+    private val received = "OD22_LISTEN\nOD22_SET 512 servicemanager.ready=true\n"
+    private val list = "Found 1 services:\n0\tmanager: [android.os.IServiceManager]\n"
+    private val fallback = "Warning: failed to find generated linker configuration from \"$ART_CONFIG\""
+
+    @Test fun onlyTheExpectedCommandAndPrimaryRoleAreAccepted() {
+        GuestRegistry.checkRole(rc)
+        GuestRegistry.checkRole(rc.replace(" system", "\t1000"))
+        for (bad in listOf("", rc + "\n" + rc, rc.replace("user system", "user root"),
+            rc.replace("user system", "user system\nuser system"), rc.replace("group system", "group shell"),
+            rc.replace("group system", "on boot\ngroup system"), rc.replace(MANAGER, "/system/bin/sh"),
+            rc.replace(MANAGER, "$MANAGER --argument"), rc.replace("user system", "# user system"))) {
+            assertThrows(LayoutError::class.java) { GuestRegistry.checkRole(bad) }
+        }
+    }
+
+    @Test fun requireOneRequestFromTheSameManager() {
+        for (other in listOf("", pid + pid, pid.replace("512", "123"), "x$pid", "OD22_MANAGER 1\n")) {
+            assertThrows(LayoutError::class.java) { GuestRegistry.snapshot(other, received) }
+        }
+        for (msg in listOf("", received + received, received.replace("512", "513"), received.dropLast(1),
+            received.replace("true", "false"), received.replace("servicemanager.ready", "sys.boot_completed"),
+            received.substringAfter('\n'), received + "anything else\n")) {
+            assertThrows(LayoutError::class.java) { GuestRegistry.snapshot(pid, msg) }
+        }
+        assertThrows(LayoutError::class.java) {
+            GuestRegistry.snapshot("OD22_MANAGER 1\n", received.replace("512", "1"))
+        }
+    }
+
+    @Test fun propertyAreaContainsOnlyTheReceivedKeyAndValue() {
+        val data = GuestRegistry.snapshot("other loader output\n$pid", received)
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        fun name(offset: Int) = String(data, offset,
+            (offset until data.size).first { data[it].toInt() == 0 } - offset, Charsets.US_ASCII)
+        fun follow(offset: Int): Int {
+            val ptr = buf.getInt(offset)
+            assertTrue(ptr in 1 until buf.getInt(0) && ptr % 4 == 0)
+            return 128 + ptr
+        }
+        assertEquals(131072, data.size)
+        assertEquals(0x504f5250, buf.getInt(8))
+        assertEquals(0xfc6ed0ab.toInt(), buf.getInt(12))
+        assertEquals(1, buf.getInt(4))
+        var node = 128
+        for (part in listOf("servicemanager", "ready")) {
+            assertEquals(0, buf.getInt(node + 4))
+            node = follow(node + 16)
+            assertEquals(part.length, buf.getInt(node))
+            assertEquals(part, name(node + 20))
+            assertEquals(0, buf.getInt(node + 8))
+            assertEquals(0, buf.getInt(node + 12))
+        }
+        assertEquals(0, buf.getInt(node + 16))
+        val info = follow(node + 4)
+        assertEquals(4 shl 24, buf.getInt(info))
+        assertEquals("true", name(info + 4))
+        assertEquals("servicemanager.ready", name(info + 96))
+        assertTrue(data.drop(128 + buf.getInt(0)).all { it.toInt() == 0 })
+    }
+
+    @Test fun aFreshReaderMustSeeTheTransition() {
+        val absent = TrialResult(0, "OD22_UNSET\n")
+        val ready = TrialResult(0, "OD22_READ true\n")
+        GuestRegistry.verifyRead(absent, false)
+        GuestRegistry.verifyRead(ready, true)
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(ready, false) }
+        for (bad in listOf(absent, TrialResult(1, ready.text), TrialResult(0, "", ready.text),
+            TrialResult(0, ready.text, fallback), TrialResult(0, ready.text + "unexpected"))) {
+            assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(bad, true) }
+        }
+    }
+
+    @Test fun requireLiveRegistryAndExactServiceIdentity() {
+        val ok = TrialResult(0, list)
+        GuestRegistry.verifyList(ok, true, false)
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyList(ok, false, false) }
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyList(ok, true, true) }
+        for (bad in listOf(TrialResult(1, list), TrialResult(0, "", list), TrialResult(0, list, fallback),
+            TrialResult(0, "Found 0 services:\n"), TrialResult(0, "OD20_PONG\n"), TrialResult(0, list + list),
+            TrialResult(0, list.replace("manager:", "another:")), TrialResult(0, list.replace("IServiceManager", "IFoo")),
+            TrialResult(0, list.replace("Found 1", "Found 2")))) {
+            assertThrows(LayoutError::class.java) { GuestRegistry.verifyList(bad, true, false) }
+        }
+    }
+}

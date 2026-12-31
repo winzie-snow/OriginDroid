@@ -12,6 +12,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 enum { CHALLENGE = 32, RANGE = 1024 * 1024 - 8192, TEST_CALL = 1,
        PING = 0x5f504e47, INTERFACE = 0x5f4e5446 }; // IBinder::_PNG, _NTF
@@ -147,6 +150,17 @@ static int query_manager(void) {
 }
 
 int main(int argc, char **argv) {
+#ifdef __ANDROID__
+    // Read with the staged Android libc. A sent message alone is insufficient.
+    if (argc == 2 && !strcmp(argv[1], "read-ready")) {
+        char value[PROP_VALUE_MAX] = {0};
+        int n = __system_property_get("servicemanager.ready", value);
+        if (!n) puts("OD22_UNSET");
+        else if (n == 4 && !strcmp(value, "true")) printf("OD22_READ %s\n", value);
+        else return 33;
+        return 0;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "peer")) { connect_driver(); return peer(); }
     if (argc == 2 && !strcmp(argv[1], "manager")) { connect_driver(); return query_manager(); }
     if (argc == 3 && !strcmp(argv[1], "client") && strlen(argv[2]) == CHALLENGE &&

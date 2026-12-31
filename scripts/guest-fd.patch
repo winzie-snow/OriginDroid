@@ -94,3 +94,31 @@
 +	if (origin_service_trial && (!host_user || init || cmd_start + 1 != argc ||
 +	    !tawc_streq(argv[cmd_start], "/system/bin/servicemanager")))
 +		usage(2);
+@@ -547,0 +555,19 @@
++		if (origin_service_trial) {
++			/* Only the fixed manager command after its image rc is checked.
++			 * The private userspace identity is Android's AID_SYSTEM.
++			 * Never call setuid, setgid or grant capabilities to the app. */
++			if (!id.euid || id.euid != TAWC_RAW(TAWC_SYS_geteuid, 0, 0, 0, 0, 0, 0))
++				tawc_exit_group(97);
++			id.ruid = id.euid = id.suid = id.fsuid = 1000;
++			id.rgid = id.egid = id.sgid = id.fsgid = 1000;
++			/* getpidcon(getpid()) and getcon() need the same app label.
++			 * Only the temporary proc directory, never the phone's proc. */
++			long pid = tawc_getpid();
++			long dir = tawc_openat(tawcroot_rootfs_fd, "proc",
++					       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
++			char self[24];
++			if (dir < 0 || pid <= 1 || tawc_long_to_str(self, sizeof self, pid) <= 0 ||
++			    TAWC_RAW(TAWC_SYS_symlinkat, (long)"thread-self", dir, (long)self, 0, 0, 0))
++				tawc_exit_group(98);
++			tawc_close((int)dir);
++		}
+@@ -550,0 +577,7 @@
++		if (origin_service_trial) {
++			if (tawcroot_identity_euid() != 1000 || tawc_getuid() == 0)
++				tawc_exit_group(97);
++			tawc_io_str("OD22_MANAGER ");
++			tawc_io_dec(tawc_getpid());
++			tawc_io_str("\n");
++		}
