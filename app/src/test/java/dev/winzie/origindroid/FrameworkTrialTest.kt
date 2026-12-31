@@ -150,11 +150,16 @@ class FrameworkTrialTest {
                     assertFalse(File(guest.root, APP_PROCESS).exists())
                     framework.nativeFiles()
                     assertTrue("libandroid_runtime.so needs android.hardware.camera.device@3.2.so" in lines)
-                    assertTrue(lines.any { it.startsWith("app_process64 · ") && it.endsWith("2 versioned") })
+                    assertEquals(1, lines.count {
+                        it == "libgui.so · DT_NEEDED #7 · 31 bytes · android.hidl.token@1.0-utils.so"
+                    })
+                    assertTrue(lines.any { it.startsWith("app_process64 · ") && it.endsWith("4 versioned") })
                     assertEquals(jars, framework.bootJars())
                     for (name in jars + listOf(APP_PROCESS, "/system_ext/lib64/libfixture_ext.so",
                         "/system/lib64/android.hardware.camera.device@3.2.so",
                         "/system/lib64/android.hardware.camera.common@1.0.so",
+                        "/system/lib64/libgui.so", "/system/lib64/android.hidl.token@1.0-utils.so",
+                        "/system/lib64/android.hidl.token@1.0.so",
                         "/system/framework/framework-res.apk", "$APP_CONFIG/ld.config.txt")) {
                         val file = File(guest.root, name)
                         assertTrue(name, file.isFile)

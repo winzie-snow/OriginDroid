@@ -9,9 +9,11 @@ import java.nio.ByteBuffer
  * depending on section names, which may have been stripped from a device build. */
 internal data class TrialElf(val interpreter: String?, val needed: Set<String>, val entry: Boolean) {
     companion object {
-        // A HIDL SONAME includes its ABI version, e.g. android.hardware.camera.device@3.2.so.
-        // Keep the original 120-byte stem limit. Only a numeric version may follow '@'.
-        val libraryName = Regex("""(?=.{4,123}\z)(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:@[0-9]{1,5}\.[0-9]{1,5})?\.so""")
+        // HIDL helpers can qualify the numeric ABI, e.g. android.hidl.token@1.0-utils.so.
+        // Each dash must introduce a nonempty qualifier. Count everything in the 120-byte stem.
+        val libraryName = Regex(
+            """(?=.{4,123}\z)(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:@[0-9]{1,5}\.[0-9]{1,5}(?:-[A-Za-z0-9][A-Za-z0-9_]*)*)?\.so"""
+        )
 
         private fun dependency(window: ByteBuffer, number: Int): String {
             val tag = "DT_NEEDED #$number"
@@ -31,12 +33,14 @@ internal data class TrialElf(val interpreter: String?, val needed: Set<String>, 
                 !name.endsWith(".so") -> "missing .so suffix"
                 ".." in name -> "repeated dots"
                 name.first() in "+.-@" -> "invalid first character"
-                '@' in name -> "expected one @major.minor before .so"
+                name.count { it == '@' } > 1 -> "multiple @ markers"
+                '@' in name -> "expected @major.minor with optional -qualifiers before .so"
                 else -> "invalid basename"
             }
             throw LayoutError("$tag · $end bytes · $reason")
         }
-        fun read(file: File): TrialElf = RandomAccessFile(file, "r").use { input ->
+
+        fun read(file: File, onNeeded: (Int, String) -> Unit = { _, _ -> }): TrialElf = RandomAccessFile(file, "r").use { input ->
             val size = input.length()
             fun bytes(off: Long, n: Int): ByteBuffer {
                 layout(n in 1..2097152 && off in 0..size - n, "Invalid ELF range")
@@ -114,7 +118,10 @@ internal data class TrialElf(val interpreter: String?, val needed: Set<String>, 
                     // A large framework library may have megabytes of symbol
                     // names. Read only the bounded DT_NEEDED windows.
                     layout(index in 0 until length, "DT_NEEDED #${i + 1} · invalid string offset")
-                    needed += dependency(bytes(start + index, minOf(193L, length - index).toInt()), i + 1)
+                    val name = dependency(bytes(start + index, minOf(193L, length - index).toInt()), i + 1)
+                    // Report only validated names, with their ordinal before deduplication.
+                    onNeeded(i + 1, name)
+                    needed += name
                 }
             }
             TrialElf(interp, needed, entry)

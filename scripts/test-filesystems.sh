@@ -70,10 +70,16 @@ record("art/bin/dalvikvm64",["libnativehelper.so","libc.so"],b"/system/bin/linke
 record("modules/system/bin/servicemanager",["libbinder.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/bin/service",["libbinder.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/bin/app_process64",["libandroid_runtime.so","libbinder.so","libc.so"],b"/system/bin/linker64")
-record("modules/system/lib64/libandroid_runtime.so",["libart.so","libfixture_ext.so",
+record("modules/system/lib64/libandroid_runtime.so",["libart.so","libfixture_ext.so","libgui.so",
        "android.hardware.camera.device@3.2.so"])
 record("modules/system/lib64/android.hardware.camera.device@3.2.so",["android.hardware.camera.common@1.0.so"])
 record("modules/system/lib64/android.hardware.camera.common@1.0.so",["libc.so"])
+# Reproduce the reported entry number and length with an AOSP helper name.
+# Repeat libc so deduplicating the work queue must not change the ordinal.
+record("modules/system/lib64/libgui.so",["libc.so","libm.so","libdl.so","libbinder.so",
+       "libart.so","libc.so","android.hidl.token@1.0-utils.so"])
+record("modules/system/lib64/android.hidl.token@1.0-utils.so",["android.hidl.token@1.0.so"])
+record("modules/system/lib64/android.hidl.token@1.0.so",["libc.so"])
 (base/"modules/system_ext/lib64").mkdir(parents=True)
 record("modules/system_ext/lib64/libfixture_ext.so",["libm.so"])
 (base/"modules/system/etc/init/servicemanager.rc").write_text(

@@ -419,9 +419,16 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                     layout(libraries.size <= 512, "Too many app_process64 dependencies")
                 }
             }
+            var helpersShown = 0
             fun resolve(name: String, path: String) {
-                val elf = try { TrialElf.read(output(path)) }
-                catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
+                val elf = try {
+                    TrialElf.read(output(path)) { index, dep ->
+                        if (helpersShown < 8 && '-' in dep.substringAfter('@', "")) {
+                            report += "$name · DT_NEEDED #$index · ${dep.length} bytes · $dep"
+                            helpersShown++
+                        }
+                    }
+                } catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
                 if (name == "libandroid_runtime.so") {
                     val versioned = elf.needed.filter { '@' in it }
                     report += "$name · ${elf.needed.size} dependencies · ${versioned.size} versioned"

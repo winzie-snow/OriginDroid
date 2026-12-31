@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test25")
-    assert declares("OriginDroid Test 0.25") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test26")
+    assert declares("OriginDroid Test 0.26") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -57,7 +57,7 @@ with ZipFile(sys.argv[1]) as apk:
     for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
                    b"Run Binder test", b"/system/bin/servicemanager", b"/system/bin/origin-binder",
                    b"Run framework test", b"/system/bin/app_process64", b"Framework test passed",
-                   b"DT_NEEDED #", b"dependencies", b"versioned", b"@major.minor",
+                   b"DT_NEEDED #", b"dependencies", b"versioned", b"@major.minor", b"optional -qualifiers",
                    b"etc/classpaths/bootclasspath.pb", b"framework-linkerconfig",
                    b"/system/bin/service", b"etc/init/servicemanager.rc", b"Guest service list",
                    b"OD22_READ", b"Registry test passed",

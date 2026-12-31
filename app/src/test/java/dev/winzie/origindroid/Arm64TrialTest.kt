@@ -80,6 +80,47 @@ class Arm64TrialTest {
         }
     }
 
+    @Test fun versionedHelpersKeepTheSameBasenameAndLengthLimits() {
+        val suffix = "@1.0-utils.so"
+        for (name in listOf("android.hidl.token$suffix", "vendor.example@12.34-impl-v2_core.so",
+            "x".repeat(123 - suffix.length) + suffix)) {
+            assertTrue(name, TrialElf.libraryName.matches(name))
+        }
+        for (name in listOf("a@1.0-.so", "a@1.0--utils.so", "a@1.0-utils-.so", "a@1.0-utils.foo.so",
+            "a@1.0-utils@2.0.so", "a@1.0-utils/other.so", "a@1.0-utils:other.so", "a@1.0-utils\\other.so",
+            "a@1.0-../utils.so", "a@1.0-utils\u0000.so", "a@1.0-util\ns.so", "a@1.0-útíls.so",
+            "a@1-utils.so", "a@1.0utils.so", "a@1.000000-utils.so", "a@1.0.0-utils.so",
+            "x".repeat(124 - suffix.length) + suffix)) {
+            assertFalse(name, TrialElf.libraryName.matches(name))
+        }
+    }
+
+    @Test fun reportsOnlyValidatedEntriesAndKeepsTheOriginalDynamicTableIndex() {
+        val bytes = fixture("modules/system/lib64/libgui.so").readBytes()
+        val file = folder.newFile()
+        val name = "android.hidl.token@1.0-utils.so"
+        assertEquals(31, name.length)
+        val start = 512 + bytes.little().getLong(256 + 6 * 16 + 8).toInt()
+        assertEquals(name, String(bytes, start, name.length, Charsets.US_ASCII))
+        val entries = mutableMapOf<Int, String>()
+        file.writeBytes(bytes)
+        val elf = TrialElf.read(file) { i, dep -> entries[i] = dep }
+        assertEquals(name, entries[7])
+        assertEquals(7, entries.size)
+        assertEquals(6, elf.needed.size)
+        assertTrue(name in elf.needed)
+
+        entries.clear()
+        bytes[start + name.indexOf('-')] = '/'.code.toByte()
+        file.writeBytes(bytes)
+        val error = assertThrows(LayoutError::class.java) {
+            TrialElf.read(file) { i, dep -> entries[i] = dep }
+        }
+        assertTrue(requireNotNull(error.message).startsWith("DT_NEEDED #7 · 31 bytes · unexpected byte 0x2f"))
+        assertFalse("token" in requireNotNull(error.message))
+        assertFalse(7 in entries)
+    }
+
     @Test fun versionedDependencyErrorsIdentifyTheEntryWithoutEchoingRejectedBytes() {
         // The generated camera record contains exactly one DT_NEEDED entry.
         val data = fixture("modules/system/lib64/android.hardware.camera.device@3.2.so").readBytes()

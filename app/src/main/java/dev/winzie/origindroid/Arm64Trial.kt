@@ -214,7 +214,7 @@ internal object Arm64Trial {
         require(binder == null || probe != null)
         require(!framework || binder != null)
         val kind = if (framework) "framework" else if (binder != null) "Binder" else if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.25 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.26 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
