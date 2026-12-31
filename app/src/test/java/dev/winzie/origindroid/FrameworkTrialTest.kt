@@ -114,12 +114,17 @@ class FrameworkTrialTest {
             }
             val prop = b.getInt(root + 4)
             if (prop == 0) return null
+            val end = (prop + 96 + key.length + 1 + 3) and -4
+            assertTrue(end <= b.getInt(0))
+            if (key == "ro.product.cpu.abilist64") assertEquals(end, b.getInt(0))
             return String(area, 128 + prop + 4, b.getInt(128 + prop) ushr 24)
         }
         assertEquals("true", read("servicemanager.ready"))
         assertEquals("35", read("ro.build.version.sdk"))
         assertEquals("15", read("ro.build.version.release"))
+        assertEquals("REL", read("ro.build.version.codename"))
         assertEquals("REL", read("ro.build.version.all_codenames"))
+        assertEquals("arm64-v8a", read("ro.product.cpu.abilist"))
         assertEquals("arm64-v8a", read("ro.product.cpu.abilist64"))
         assertNull(read("sys.boot_completed"))
         assertNull(read("ro.product.cpu.abilist32"))

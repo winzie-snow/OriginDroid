@@ -98,7 +98,7 @@ internal object GuestRegistry {
             text(next + 96, key)
             next += align(96 + key.length + 1)
         }
-        out.putInt(0, next + align(96 + key.length + 1))
+        out.putInt(0, next) // Each property already advanced the aligned data cursor.
         return out.array()
     }
 
