@@ -9,7 +9,33 @@ import java.nio.ByteBuffer
  * depending on section names, which may have been stripped from a device build. */
 internal data class TrialElf(val interpreter: String?, val needed: Set<String>, val entry: Boolean) {
     companion object {
-        val libraryName = Regex("[A-Za-z0-9_+.-]{1,120}\\.so")
+        // A HIDL SONAME includes its ABI version, e.g. android.hardware.camera.device@3.2.so.
+        // Keep the original 120-byte stem limit. Only a numeric version may follow '@'.
+        val libraryName = Regex("""(?=.{4,123}\z)(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:@[0-9]{1,5}\.[0-9]{1,5})?\.so""")
+
+        private fun dependency(window: ByteBuffer, number: Int): String {
+            val tag = "DT_NEEDED #$number"
+            val end = (0 until window.limit()).firstOrNull { window.octet(it) == 0 }
+                ?: throw LayoutError("$tag · unterminated within ${window.limit()} bytes")
+            layout(end > 0, "$tag · empty library name")
+            val name = String(window.array(), 0, end, Charsets.US_ASCII)
+            if (libraryName.matches(name)) return name
+
+            // Do not copy an untrusted path, control character or address into a shared report.
+            val bad = name.indexOfFirst { it !in 'a'..'z' && it !in 'A'..'Z' &&
+                it !in '0'..'9' && it !in "_+.@-" }
+            val reason = when {
+                bad >= 0 -> "unexpected byte 0x" + window.octet(bad).toString(16).padStart(2, '0') +
+                    " at offset $bad"
+                end > 123 -> "name exceeds 123 bytes"
+                !name.endsWith(".so") -> "missing .so suffix"
+                ".." in name -> "repeated dots"
+                name.first() in "+.-@" -> "invalid first character"
+                '@' in name -> "expected one @major.minor before .so"
+                else -> "invalid basename"
+            }
+            throw LayoutError("$tag · $end bytes · $reason")
+        }
         fun read(file: File): TrialElf = RandomAccessFile(file, "r").use { input ->
             val size = input.length()
             fun bytes(off: Long, n: Int): ByteBuffer {
@@ -84,13 +110,11 @@ internal data class TrialElf(val interpreter: String?, val needed: Set<String>, 
                 val load = loads.firstOrNull { strings >= it.address && strings - it.address <= it.length - length }
                     ?: throw LayoutError("Unmapped ELF string table")
                 val start = load.offset + (strings - load.address)
-                for (index in names) {
+                for ((i, index) in names.withIndex()) {
                     // A large framework library may have megabytes of symbol
                     // names. Read only the bounded DT_NEEDED windows.
-                    layout(index in 0 until length, "Invalid library string offset")
-                    val name = text(bytes(start + index, minOf(193L, length - index).toInt()), 0)
-                    layout(libraryName.matches(name), "Unsupported ELF library name")
-                    needed += name
+                    layout(index in 0 until length, "DT_NEEDED #${i + 1} · invalid string offset")
+                    needed += dependency(bytes(start + index, minOf(193L, length - index).toInt()), i + 1)
                 }
             }
             TrialElf(interp, needed, entry)

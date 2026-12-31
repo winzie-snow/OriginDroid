@@ -4,6 +4,18 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.25 · Versioned Android libraries
+
+**0.24 phone result.** The repaired PD2309 ZIP and both filesystem hashes matched. The ARM64 file check, standalone ART and private Binder exchange passed. The manager files and policy were prepared. The framework preflight found the expected ARM64 app_process64 interpreter, then rejected a DT_NEEDED name in libandroid_runtime.so. The guest tool never ran. This run stopped before launching the manager again.
+
+**Cause under test.** The 0.24 reader rejected every @ character. Android 15 [lists android.hardware.camera.device@3.2 among libandroid_runtime's shared libraries](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/core/jni/Android.bp#L299-L306). This is a concrete example of a [versioned HIDL library](https://source.android.com/docs/core/architecture/hidl-cpp/packages). The rejected name on the Vivo image is unknown. Reading the camera interface library does not launch a camera service.
+
+**Change.** Accept a single numeric @major.minor suffix before .so. Retain the 120-byte stem bound, the image and ARM64 checks, and the restriction to plain basenames. Show the first six versioned dependencies read directly from libandroid_runtime.so and the total across the staged libraries. A rejected entry includes its one-based DT_NEEDED position and the failed rule. Unsafe name bytes are never copied as text. Keep the previous tool, manager policy and all Java success criteria.
+
+**Verification.** Generated EROFS and ext4 fixtures exercise a versioned library that needs a second versioned library. Unit tests cover invalid paths, malformed versions, length limits, unterminated strings and repeated linker warnings. These fixtures contain no Vivo bytes. Only a phone run can establish which dependencies this ZIP declares or whether Java starts.
+
+**0.25 phone test pending.** Install the independent .test25 APK and leave 12 GB free. In Firmware choose the repaired PD2309 ZIP, tap **Run framework test** once and keep OriginDroid open. Review **Copy preview** from **Preparing Android framework** onward or the first earlier failure. Keep 0.5. No uninstall, .vrom import, network or phone configuration change is required.
+
 ## 0.24 · Android framework tool
 
 **0.23 phone result.** On the repaired PD2309 system the real Android 15 manager registered. The private policy recorded the manager add and client list and find requests. The separate service client saw the manager entry with the correct android.os.IServiceManager descriptor. The test stopped the processes and cleaned up. This confirms the isolated registry on the phone. The only confirmed interactive guest is still Android 13 in 0.5.
@@ -16,7 +28,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 - Require executable mappings of the guest ART, Binder and Android runtime, API 35, resolution of ZygoteInit without initialization, a fresh Android Parcel round trip, and a Java lookup and ping of the named manager with its exact descriptor. Only the correct response and clean exit can pass. Keep markers, challenge and app labels out of shared diagnostics. Stop on the first failed stage.
 - CI uses generated ELF, EROFS, ext4, APEX, class path and DEX fixtures. Host Java must fail the Android-specific check. Neither CI nor Linux tests execute Vivo firmware. A full generic Android 15 boot must still precede a full OriginOS attempt.
 
-**0.24 phone test pending.** Install the separate .test24 APK. Keep 0.5 and leave 12 GB free. Choose the repaired PD2309 ZIP in Firmware and tap **Run framework test** once. Review **Copy preview** from **Preparing Android framework** through the end or record the first earlier failure. No reinstall, .vrom import or network needed.
+**Historical 0.24 steps.** See 0.25 for the result. Install the separate .test24 APK. Keep 0.5 and leave 12 GB free. Choose the repaired PD2309 ZIP in Firmware and tap **Run framework test** once. Review **Copy preview** from **Preparing Android framework** through the end or record the first earlier failure. No reinstall, .vrom import or network needed.
 
 ## 0.23 · Private service policy
 
@@ -348,7 +360,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the Android 15 framework tool and Java Binder lookup in 0.24. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the Android 15 framework tool and Java Binder lookup in 0.25. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

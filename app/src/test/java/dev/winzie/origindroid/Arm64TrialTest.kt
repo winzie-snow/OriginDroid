@@ -65,6 +65,48 @@ class Arm64TrialTest {
         }
     }
 
+    @Test fun acceptsOnlyBoundedLibraryBasenamesWithOptionalNumericVersion() {
+        val version = "@3.2.so"
+        for (name in listOf("libc++.so", "libbinder_ndk.so", "android.hardware.camera.device$version",
+            "android.hidl.memory@1.0.so", "vendor.example.audio@10.12.so",
+            "a".repeat(120) + ".so", "b".repeat(116) + version)) {
+            assertTrue(name, TrialElf.libraryName.matches(name))
+        }
+        for (name in listOf("@1.0.so", "a@.0.so", "a@2.so", "a@1.2.3.so", "a@1.2@3.4.so",
+            "a@b.so", "a@1.0.so.1", "a@1.0/other.so", "a@1.0:other.so", "a@1.0.so\n",
+            "../android.hardware.camera.device$version", "/system/lib64/libc.so", ".so", "a..b.so",
+            "a\u0000.so", "á@1.0.so", "a".repeat(121) + ".so", "b".repeat(117) + version)) {
+            assertFalse(name, TrialElf.libraryName.matches(name))
+        }
+    }
+
+    @Test fun versionedDependencyErrorsIdentifyTheEntryWithoutEchoingRejectedBytes() {
+        // The generated camera record contains exactly one DT_NEEDED entry.
+        val data = fixture("modules/system/lib64/android.hardware.camera.device@3.2.so").readBytes()
+        val file = folder.newFile()
+        file.writeBytes(data)
+        assertEquals(setOf("android.hardware.camera.common@1.0.so"), TrialElf.read(file).needed)
+        fun rejected(value: String, expected: String) {
+            val copy = data.clone()
+            val bytes = value.toByteArray()
+            bytes.copyInto(copy, 513)
+            copy[513 + bytes.size] = 0
+            copy.little().putLong(296, 2L + bytes.size) // DT_STRSZ, including both NULs
+            file.writeBytes(copy)
+            val error = assertThrows(LayoutError::class.java) { TrialElf.read(file) }
+            val message = requireNotNull(error.message)
+            assertTrue(message, message.startsWith("DT_NEEDED #1 · ") && expected in message)
+            assertFalse("private" in message)
+        }
+        rejected("../private.so", "byte 0x2f at offset 2")
+        rejected("private@host.so", "@major.minor")
+        rejected("private\nbad.so", "byte 0x0a at offset 7")
+        rejected("private.so.1", "missing .so suffix")
+        rejected("private" + "a".repeat(120) + ".so", "exceeds 123 bytes")
+        rejected("private" + "a".repeat(190), "unterminated")
+        rejected("", "empty library name")
+    }
+
     @Test fun temporaryTreeIsCleanedAfterCancellationWithoutFollowingLinks() {
         val base = folder.newFolder()
         val safe = folder.newFile().apply { writeText("keep") }

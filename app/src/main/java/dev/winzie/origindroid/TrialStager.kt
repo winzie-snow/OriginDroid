@@ -422,6 +422,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             fun resolve(name: String, path: String) {
                 val elf = try { TrialElf.read(output(path)) }
                 catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
+                if (name == "libandroid_runtime.so") {
+                    val versioned = elf.needed.filter { '@' in it }
+                    report += "$name · ${elf.needed.size} dependencies · ${versioned.size} versioned"
+                    for (dep in versioned.take(6)) report += "$name needs $dep"
+                }
                 visit(name, elf)
             }
             visit("app_process64", binary)
@@ -466,7 +471,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             layout(libraries.containsAll(listOf("libandroid_runtime.so", "libbinder.so", "libc.so")),
                 "app_process64 · missing framework dependencies")
             writeBytes("/$APP_CONFIG/ld.config.txt", ArtTrial.linkerConfig(true, extra.toList()).toByteArray())
-            report += "app_process64 · ${libraries.size} libraries checked"
+            report += "app_process64 · ${libraries.size} libraries checked · ${libraries.count { '@' in it }} versioned"
         }
 
         fun bootJars(): List<String> {

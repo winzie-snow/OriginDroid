@@ -140,7 +140,8 @@ class FrameworkTrialTest {
             Arm64Trial.inWorkspace(base) { dir ->
                 File(fixtures, "modules.$format").inputStream().use { input ->
                     val tree = ImageTree.open(RawImage(input.channel, true), true)
-                    val stager = TrialStager(dir, mutableListOf()) {}
+                    val lines = mutableListOf<String>()
+                    val stager = TrialStager(dir, lines) {}
                     val guest = stager.prepare(tree)
                     stager.prepareArt(tree, "dex\n039\u0000".toByteArray() + ByteArray(104), true)
                     stager.prepareBinder(tree, File(fixtures, "probe.elf").readBytes())
@@ -148,8 +149,12 @@ class FrameworkTrialTest {
                     val framework = stager.Framework(tree, null)
                     assertFalse(File(guest.root, APP_PROCESS).exists())
                     framework.nativeFiles()
+                    assertTrue("libandroid_runtime.so needs android.hardware.camera.device@3.2.so" in lines)
+                    assertTrue(lines.any { it.startsWith("app_process64 · ") && it.endsWith("2 versioned") })
                     assertEquals(jars, framework.bootJars())
                     for (name in jars + listOf(APP_PROCESS, "/system_ext/lib64/libfixture_ext.so",
+                        "/system/lib64/android.hardware.camera.device@3.2.so",
+                        "/system/lib64/android.hardware.camera.common@1.0.so",
                         "/system/framework/framework-res.apk", "$APP_CONFIG/ld.config.txt")) {
                         val file = File(guest.root, name)
                         assertTrue(name, file.isFile)

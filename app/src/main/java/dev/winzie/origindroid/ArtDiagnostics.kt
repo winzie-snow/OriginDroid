@@ -110,7 +110,7 @@ internal class ArtDiagnostics {
 
     private companion object {
         val fdMissing = Regex("""readlink\("/proc/self/fd/(\d{1,7})"\) failed: No such file or directory \[fd=\1\]""")
-        val pathFallback = Regex("""warning: unable to get realpath for the library "/(?:apex|system)/[A-Za-z0-9_+./-]+"\. Will use given path\.""")
+        val pathFallback = Regex("""warning: unable to get realpath for the library "/(?:apex|system|system_ext)/[A-Za-z0-9_+.@/-]+"\. Will use given path\.""")
         val critical = Regex("""(?i)abort message|check failed|assertion .{0,128}failed|JNI DETECTED ERROR|LoadNativeLibrary failed|UnsatisfiedLinkError|NoClassDefFoundError|ExceptionInInitializerError|cannot locate symbol|dlopen failed|fatal error|FATAL EXCEPTION""")
         val failureText = Regex("""(?i)Waited for servicemanager\.ready|Unknown class service_manager|no match for |avc: |SELinux: |failed|failure|exception|cannot |can't |could not |unable to |denied|not found|missing |invalid |unexpected |unknown option|unrecognized |not permitted|no such file|out of memory|no space|not accessible|not supported|not initialized|not available|error:|sigabrt|fatal signal|pending throwable|caused by:|aborting due to|JNI_ERR|in call to |no such method|no such field|no implementation found""")
         val sourceLocation = Regex("""\b[\w.-]{1,96}\.(?:cc|cpp|c|h|java):\d{1,7}\]""")

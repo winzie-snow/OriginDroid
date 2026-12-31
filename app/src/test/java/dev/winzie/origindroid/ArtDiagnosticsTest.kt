@@ -95,6 +95,18 @@ class ArtDiagnosticsTest {
         assertFalse(result.any { "liba" in it })
     }
 
+    @Test fun versionedLinkerWarningsAreCountedWithoutHidingTheFailure() {
+        val logs = ArtDiagnostics()
+        for (root in listOf("system", "system_ext")) {
+            logs.send("warning: unable to get realpath for the library " +
+                "\"/$root/lib64/android.hardware.camera.device@3.2.so\". Will use given path.", 6)
+        }
+        logs.send("CANNOT LINK EXECUTABLE: cannot locate symbol in libcamera_client.so", 6)
+        val result = logs.failure(true)
+        assertTrue(result.any { "used supplied path ×2" in it })
+        assertTrue(result.any { "cannot locate symbol" in it })
+    }
+
     @Test fun boundedBurstsReserveFatalAndStderrWithoutCrossStepState() {
         val logs = ArtDiagnostics()
         repeat(150) { logs.send("warning $it · could not open boot image", 5) }
