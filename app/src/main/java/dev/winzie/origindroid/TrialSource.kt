@@ -27,18 +27,18 @@ internal object TrialImages {
     private const val GOOGLE_SHA256 = "61d232315ad773bd4820c76c175efe6a61cd8a9a257508db588032be213e15f7"
     private const val RESERVE = 2048L * 1048576
 
-    private fun x100(file: FileChannel, out: FileChannel, work: File, progress: (String) -> Unit) {
-        val ota = Inventory.verifiedX100(file, progress)
-        val image = ota.partitions.singleOrNull { it.name == "system" }
-            ?: throw LayoutError("Missing X100 system partition")
+    private fun x100(file: FileChannel, out: FileChannel, work: File, progress: (String) -> Unit,
+                      ota: OtaLayout, name: String) {
+        val image = ota.partitions.singleOrNull { it.name == name }
+            ?: throw LayoutError("Missing X100 $name partition")
         val reader = ImageReader(OtaFile(file, 0, file.size()), ota.firstBlob, ota.blobBytes, 4096)
         val plan = reader.plan(image)
         layout(plan.reason == null && plan.writes.all { it.code == 6 || it.hash != null },
-            "Incomplete X100 system manifest")
+            "Incomplete X100 $name manifest")
         val size = requireNotNull(image.bytes)
-        layout(work.usableSpace >= size + RESERVE, "Allow 11 GB free for the X100 test")
+        layout(work.usableSpace >= size + RESERVE, "Allow 12 GB free for the X100 test")
         layout(reader.verify(image, plan, progress, mutableListOf(), out) && out.size() == size,
-            "The system image did not verify. Reselect the repaired ZIP.")
+            "The $name image did not verify. Reselect the repaired ZIP.")
     }
 
     // Take a single snapshot. A later change to the selected document cannot
@@ -94,13 +94,19 @@ internal object TrialImages {
 
     fun withSystem(source: TrialSource, file: FileChannel, work: File, report: MutableList<String>,
                    progress: (String) -> Unit, use: (ImageTree) -> Unit) {
+        withImages(source, file, work, report, progress, false) { system, _ -> use(system) }
+    }
+
+    fun withImages(source: TrialSource, file: FileChannel, work: File, report: MutableList<String>,
+                   progress: (String) -> Unit, framework: Boolean, use: (ImageTree, ImageTree?) -> Unit) {
+        val ota = if (source == TrialSource.X100) Inventory.verifiedX100(file, progress) else null
         val temp = File.createTempFile("system-", ".tmp", work)
         return RandomAccessFile(temp, "rw").use { handle ->
             layout(temp.delete(), "Cannot isolate system scratch file")
             val output = handle.channel
             when (source) {
                 TrialSource.X100 -> {
-                    x100(file, output, work, progress)
+                    x100(file, output, work, progress, requireNotNull(ota), "system")
                     report += "PD2309 · reference ZIP and system SHA-256 match"
                 }
                 TrialSource.AOSP -> {
@@ -108,11 +114,25 @@ internal object TrialImages {
                     report += "AOSP BP1A.250405.005.C1 · reference ZIP SHA-256 and system CRC match"
                 }
             }
-            val raw = RawImage(output, moduleScan = true) { progress("Preparing Android 15 files…") }
+            val raw = RawImage(output, moduleScan = true, framework = framework) { progress("Preparing Android 15 files…") }
             val sparse = raw.read(0, 4).le32(0) == 0xed26ff3aL
             val tree = ImageTree.open(if (sparse) SparseImage(raw) else raw, verified = true)
             report += "System · ${if (sparse) "sparse" else "raw"} ${tree.format}"
-            use(tree)
+            if (!framework || ota == null) {
+                use(tree, null)
+            } else {
+                // Reuse the manifest bound to the reference ZIP. A changed
+                // document cannot supply an unchecked extension partition.
+                val ext = File.createTempFile("system-ext-", ".tmp", work)
+                RandomAccessFile(ext, "rw").use { f ->
+                    layout(ext.delete(), "Cannot isolate system_ext scratch file")
+                    x100(file, f.channel, work, progress, ota, "system_ext")
+                    val rawExt = RawImage(f.channel, moduleScan = true) { progress("Reading system_ext…") }
+                    val extension = ImageTree.open(rawExt, verified = true)
+                    report += "system_ext · ${extension.format} · SHA-256 matches"
+                    use(tree, extension)
+                }
+            }
         }
     }
 }

@@ -77,15 +77,18 @@ internal data class TrialElf(val interpreter: String?, val needed: Set<String>, 
                     10L -> length = value
                 }
             }
-            layout(done && names.size <= 128, "Invalid ELF dependency list")
+            layout(done && names.size <= 512, "Invalid ELF dependency list")
             val needed = linkedSetOf<String>()
             if (names.isNotEmpty()) {
-                layout(length in 1..2097152 && strings >= 0, "Invalid ELF string table")
+                layout(length in 1..(16L shl 20) && strings >= 0, "Invalid ELF string table")
                 val load = loads.firstOrNull { strings >= it.address && strings - it.address <= it.length - length }
                     ?: throw LayoutError("Unmapped ELF string table")
-                val str = bytes(load.offset + (strings - load.address), length.toInt())
+                val start = load.offset + (strings - load.address)
                 for (index in names) {
-                    val name = text(str, index)
+                    // A large framework library may have megabytes of symbol
+                    // names. Read only the bounded DT_NEEDED windows.
+                    layout(index in 0 until length, "Invalid library string offset")
+                    val name = text(bytes(start + index, minOf(193L, length - index).toInt()), 0)
                     layout(libraryName.matches(name), "Unsupported ELF library name")
                     needed += name
                 }

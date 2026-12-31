@@ -104,7 +104,7 @@ inline int run() {
     pid_t pid = 0;
     for (unsigned i = 0; i < 24; ++i) {
         pollfd event{fd, POLLIN, 0};
-        if (poll(&event, 1, 45000) != 1 || !(event.revents & POLLIN)) return 53;
+        if (poll(&event, 1, 120000) != 1 || !(event.revents & POLLIN)) return 53;
         int peer = accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);
         if (peer < 0) return 54;
         int error = answer(peer, pid, manager);

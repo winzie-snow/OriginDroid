@@ -4,18 +4,18 @@ OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo Origin
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
-## Check the service registry in OriginDroid Test 0.23
+## Test the Android framework in OriginDroid Test 0.24
 
-In 0.22 the Android 15 manager sent a readiness message and another process read it. Registration still failed. The guest did not recognize the service_manager class. Version 0.23 adds a private policy for this one registry and checks that the guest’s service list contains the manager. The phone’s SELinux settings stay unchanged. Only Android 13 has reached a usable launcher.
+In 0.23 the Android 15 manager registered on the phone and a separate process found it. Version 0.24 tests whether the guest’s app_process64 can run a Java tool through the Android framework and reach that same private registry. Only Android 13 has reached a usable launcher.
 
-1. Install **OriginDroid Test 0.23** alongside earlier builds. Leave 11 GB free and keep the working 0.5 container. No uninstall, .vrom import, network access or new firmware download is needed.
+1. Install **OriginDroid Test 0.24** alongside earlier builds. Leave 12 GB free and keep the working 0.5 container. No uninstall, .vrom import, network access or new firmware download is needed.
 2. In **Firmware → Choose firmware file**, select the repaired **OriginDroid-PD2309-…zip** in **Downloads/OriginDroid**. Selecting it only previews the file.
-3. Tap **Run Binder test** once and keep the app open. It repeats the ARM64 and Java checks, exchanges a fresh message between two test programs, then tests the ZIP’s service manager and service list on a fresh private Binder driver. The ZIP stays unchanged.
-4. Tap **Copy preview**. Review the text before sharing. Send the lines from **Preparing guest servicemanager** through the end, or the first earlier failure and any **Guest diagnostics**.
+3. Tap **Run framework test** once and keep the app open. It verifies the images, checks the native and Java dependencies, then tries the guest’s Android framework in tool mode. The ZIP stays unchanged.
+4. Tap **Copy preview**. Review the text before sharing. Send the lines from **Preparing Android framework** through the end, or the first earlier failure and any **Guest diagnostics**.
 
-**Registry test passed** requires the manager’s real readiness request, a fresh property read, all three guest policy checks and the expected manager entry from the ZIP’s service tool. This test stops the processes and removes temporary files. **Run ARM64 test** and **Run ART test** remain available independently. **Check Android runtime** only inventories files.
+**Framework test passed** requires a fresh Parcel round trip, a Java lookup and ping of the actual manager and a clean tool exit. The trial resolves the Zygote class without starting Zygote. It removes the temporary files. **Run Binder test**, **Run ART test** and **Run ARM64 test** remain available independently.
 
-All three execution tests also accept the original ARM64 AOSP ZIP ending in **61d23231.zip** from [Google's Android 15 QPR2 list](https://developer.android.com/topic/generic-system-image/releases). Use a lawfully obtained copy under its terms. The app checks the complete archive before preparing system.img. Raw images support inspection only. See [scope and limits](HANDOFF.md#023--private-service-policy).
+All four execution tests also accept the original ARM64 AOSP ZIP ending in **61d23231.zip** from [Google's Android 15 QPR2 list](https://developer.android.com/topic/generic-system-image/releases). Use a lawfully obtained copy under its terms. The app checks the complete archive before preparing system.img. Raw images support inspection only. See [scope and limits](HANDOFF.md#024--android-framework-tool).
 
 ## X100 ZIP repair in OriginDroid Test 0.12
 
@@ -30,7 +30,7 @@ The repair build excludes the guest engine. The ordinary guest build has no inte
 
 ## Try it on the phone
 
-1. Keep the original .vrom and any reports outside app storage. The 0.23 debug build installs as **OriginDroid Test 0.23** alongside earlier builds. Keep 0.5 for the existing guest. For the X100 inventory, skip the container steps. A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
+1. Keep the original .vrom and any reports outside app storage. The 0.24 debug build installs as **OriginDroid Test 0.24** alongside earlier builds. Keep 0.5 for the existing guest. For the X100 inventory, skip the container steps. A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
 2. Open **OriginDroid → Containers → Import .vrom → Choose .vrom**. Pick your trusted `Waydroid-13-arm64-only.vrom` from Downloads. Import creates one private container and leaves the original alone. Allow roughly 12 GB free for import, extraction and guest data.
 3. Tap **Start** and stay in the app. Initial extraction and compilation can take several minutes. The guest init timeout is 15 minutes after preparation. The animation and the Android completion signal are separate from a usable home screen.
 4. If Zygote aborts, wait about 10 seconds for the extra sample. Tap **Share logs**, review the text, then tap **Share logs** to choose a destination. The latest report is available from Containers after the guest stops. Share it before the next Start replaces it.
@@ -38,7 +38,7 @@ The repair build excludes the guest engine. The ordinary guest build has no inte
 
 The guest shares the app's permissions. Use a trusted, non-sensitive test image. Checksums from the archive detect accidental corruption. They do not authenticate its publisher. The log filter is best effort. Review reports privately before sharing. No automatic uploads or network permission are needed.
 
-The 0.5 runtime uses `dev.winzie.origindroid.runtime`. The 0.23 test APK uses `dev.winzie.origindroid.runtime.test23` with separate storage. Each is self-contained. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
+The 0.5 runtime uses `dev.winzie.origindroid.runtime`. The 0.24 test APK uses `dev.winzie.origindroid.runtime.test24` with separate storage. Each is self-contained. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
 
 ## Supported input
 
@@ -46,7 +46,7 @@ A no-ramdisk Waydroid ZIP with exactly `manifest.json`, raw ext `system.img` and
 
 ## Other offline OTA checks
 
-Open **OriginDroid Test 0.23 → Firmware → Choose firmware file** on the original local ZIP or payload.bin. **Copy preview** copies the displayed details without the file or its location. Review before sharing. No guest import or Start is needed. Keep the working Android 13 install. Uninstalling to change signing keys erases its private container.
+Open **OriginDroid Test 0.24 → Firmware → Choose firmware file** on the original local ZIP or payload.bin. **Copy preview** copies the displayed details without the file or its location. Review before sharing. No guest import or Start is needed. Keep the working Android 13 install. Uninstalling to change signing keys erases its private container.
 
 **X100 test.** Look under **vendor** for **Vendor check** at block 196608. The preview compares two complete reads of the operation with its declared hash. If both match it tries decoding in isolation. This diagnostic is for the original damaged file. Skip it for the repaired copy.
 

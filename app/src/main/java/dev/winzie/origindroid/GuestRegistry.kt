@@ -37,17 +37,28 @@ internal object GuestRegistry {
         .mapNotNull { loaderPid.matchEntire(it)?.groupValues?.get(1) }
         .singleOrNull()?.takeIf { it.toInt() > 1 } ?: throw LayoutError("Manager process identity unconfirmed")
 
-    fun snapshot(loader: String, received: String): ByteArray {
+    fun snapshot(loader: String, received: String, framework: Boolean = false): ByteArray {
         val pid = managerPid(loader)
         val match = request.matchEntire(received) ?: throw LayoutError("Missing manager readiness request")
         val (sender, key, value) = match.destructured
         layout(sender == pid, "Readiness request came from a different process")
-        return encode(key, value)
+        val keys = linkedMapOf(key to value)
+        // Only after validating a release API 35 image and an ARM64 app_process.
+        // This describes the test ABI, never the host or a completed boot.
+        if (framework) {
+            keys["ro.build.version.sdk"] = "35"
+            keys["ro.build.version.release"] = "15"
+            keys["ro.build.version.codename"] = "REL"
+            keys["ro.build.version.all_codenames"] = "REL"
+            keys["ro.product.cpu.abilist"] = "arm64-v8a"
+            keys["ro.product.cpu.abilist64"] = "arm64-v8a"
+        }
+        return encode(keys)
     }
 
-    // Bionic's pre-split, read-only property area. A single received value
-    // for clients launched later. No other keys, setters or live updates.
-    private fun encode(key: String, value: String): ByteArray {
+    // Read-only Bionic property area for fresh guest clients. In each
+    // sibling tree, Bionic compares the byte length before lexicographic order.
+    private fun encode(keys: Map<String, String>): ByteArray {
         val header = 128
         val out = ByteBuffer.allocate(128 * 1024).order(ByteOrder.LITTLE_ENDIAN)
         out.putInt(4, 1) // area serial
@@ -59,18 +70,34 @@ internal object GuestRegistry {
             out.put(s.toByteArray(Charsets.US_ASCII))
         }
         var next = 20 + 92 // empty root node and Bionic's dirty backup area
-        var node = 0
-        for (part in key.split('.')) {
-            out.putInt(header + node + 16, next) // first child, relative to data
-            node = next
-            out.putInt(header + node, part.length)
-            text(node + 20, part)
-            next += align(20 + part.length + 1)
+        val names = mutableMapOf<Int, String>()
+        for ((key, value) in keys) {
+            var node = 0
+            for (part in key.split('.')) {
+                var ptr = header + node + 16
+                while (true) {
+                    node = out.getInt(ptr)
+                    if (node == 0) {
+                        node = next
+                        out.putInt(ptr, node)
+                        names[node] = part
+                        out.putInt(header + node, part.length)
+                        text(node + 20, part)
+                        next += align(20 + part.length + 1)
+                        break
+                    }
+                    val found = names.getValue(node)
+                    if (found == part) break
+                    val left = part.length < found.length || (part.length == found.length && part < found)
+                    ptr = header + node + if (left) 8 else 12
+                }
+            }
+            out.putInt(header + node + 4, next)
+            out.putInt(header + next, value.length shl 24)
+            text(next + 4, value)
+            text(next + 96, key)
+            next += align(96 + key.length + 1)
         }
-        out.putInt(header + node + 4, next) // prop_info
-        out.putInt(header + next, value.length shl 24)
-        text(next + 4, value)
-        text(next + 96, key)
         out.putInt(0, next + align(96 + key.length + 1))
         return out.array()
     }

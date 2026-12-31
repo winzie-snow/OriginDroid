@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.winzie.origindroid
+
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class FrameworkTrialTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val nonce = "0123456789abcdef0123456789abcdef"
+    private val jars = ArtTrial.jars.take(5) + FRAMEWORK +
+        "/system_ext/framework/fixture.jar" + ArtTrial.jars.drop(5).reversed()
+
+    private fun jar(path: String, type: Int = 1, min: String = "", max: String = ""): ByteArray {
+        fun str(tag: Int, s: String) = byteArrayOf(tag.toByte(), s.length.toByte()) + s.toByteArray()
+        val b = str(10, path) + byteArrayOf(16, type.toByte()) + str(26, min) + str(34, max)
+        return byteArrayOf(10, b.size.toByte()) + b
+    }
+
+    @Test fun filterApi35InFragmentOrderAndRejectMalformedInput() {
+        val data = jar(FRAMEWORK, min = "VanillaIceCream") + jar("/system/framework/skip.jar", 3) +
+            jar("/system/framework/old.jar", max = "34") + jar("/system/framework/future.jar", min = "36") +
+            jar("/system_ext/framework/fixture.jar", max = "35")
+        assertEquals(jars.subList(5, 7), FrameworkTrial.parse(data))
+        for (bad in listOf(jar("/system/framework/../test.jar"), jar("/data/secret.jar"),
+            jar("/apex/com.unknown/javalib/core.jar"), jar("/system/framework/a.jar:/data/b.jar"),
+            jar(FRAMEWORK, min = "unknown"), jar(FRAMEWORK, 0), data.copyOf(data.size - 1))) {
+            assertThrows(LayoutError::class.java) { FrameworkTrial.parse(bad) }
+        }
+    }
+
+    @Test fun orderedBootFragmentsMustBeUniqueAndComplete() {
+        val parts = mapOf("com.android.i18n" to jars.takeLast(1),
+            "system" to jars.subList(5, 7), "com.android.art" to jars.take(5),
+            "com.android.conscrypt" to listOf(jars[7]))
+        assertEquals(jars, FrameworkTrial.ordered(parts))
+        assertThrows(LayoutError::class.java) { FrameworkTrial.ordered(parts - "system") }
+        assertThrows(LayoutError::class.java) { FrameworkTrial.ordered(parts + ("system" to listOf(FRAMEWORK, FRAMEWORK))) }
+        assertThrows(LayoutError::class.java) { FrameworkTrial.ordered(parts - "com.android.conscrypt") }
+    }
+
+    @Test fun realToolCommandHasOnlyThePrivateDriverAndNeverStartsZygote() {
+        val root = TrialRoot(folder.newFolder(), "", null)
+        val session = folder.newFolder()
+        val tool = folder.newFile()
+        val pre = FrameworkTrial.command(tool, root)
+        assertEquals(listOf(LINKER, "--list", APP_PROCESS), pre.command().takeLast(3))
+        assertFalse(pre.command().any { "binderfs" in it })
+        val run = FrameworkTrial.command(tool, root, session, jars, nonce)
+        assertEquals(root.root, run.directory())
+        val args = run.command()
+        assertEquals(APP_PROCESS, args[args.indexOf("--") + 1])
+        assertEquals(listOf("-cp", PROBE_PATH, "/system/bin", "OriginFramework", nonce), args.takeLast(5))
+        assertTrue(File(session, "binderfs").absolutePath + ":/dev/binderfs" in args)
+        assertTrue("--owners" in args && "--host-user" in args)
+        assertFalse(args.any { it in setOf("--service-trial", "--init", "--zygote", "--start-system-server",
+            "--application", "su", "/dev/binder") || it.startsWith("/proc:") || it.startsWith("/sys:") })
+        assertEquals(jars.joinToString(":"), run.environment()["BOOTCLASSPATH"])
+        assertFalse(run.environment().keys.any { it.startsWith("LD_") })
+        assertThrows(LayoutError::class.java) { FrameworkTrial.command(tool, root, session, jars + "/data/a.jar", nonce) }
+        assertThrows(IllegalArgumentException::class.java) { FrameworkTrial.command(tool, root, session, jars, "bad") }
+    }
+
+    @Test fun listingRequiresRealRuntimeAndExactLinkerPaths() {
+        val rows = "libbinder.so => /system/lib64/libbinder.so\n" +
+            "libandroid_runtime.so => /system/lib64/libandroid_runtime.so\nlibc.so => $BIONIC/libc.so\n"
+        FrameworkTrial.verifyListing(TrialResult(0, rows))
+        for (bad in listOf(TrialResult(1, rows), TrialResult(0, rows + rows),
+            TrialResult(0, rows.replace(BIONIC, "/vendor/lib64")), TrialResult(0, rows.substringAfter('\n')),
+            TrialResult(0, rows, "using default configuration instead"))) {
+            assertThrows(LayoutError::class.java) { FrameworkTrial.verifyListing(bad) }
+        }
+    }
+
+    @Test fun requiresRealJavaStagesFreshParcelAndManagerReply() {
+        val ok = "OD24_ENTER\nOD24_FRAMEWORK\nOD24_PARCEL\nOD24_OK ${nonce.reversed()} android.os.IServiceManager\n"
+        val report = mutableListOf<String>()
+        FrameworkTrial.verify(nonce, TrialResult(0, ok), report)
+        assertTrue(report.last().startsWith("Framework test passed"))
+        assertFalse(report.any { nonce in it || nonce.reversed() in it })
+        for (bad in listOf(TrialResult(134, ok), TrialResult(0, "", ok), TrialResult(0, ok + ok),
+            TrialResult(0, ok.replace("IServiceManager", "IFoo")), TrialResult(0, ok.replace(nonce.reversed(), nonce)),
+            TrialResult(0, ok.replace("OD24_PARCEL\n", "")), TrialResult(0, ok, "using default configuration instead"))) {
+            val failed = mutableListOf<String>()
+            assertThrows(LayoutError::class.java) { FrameworkTrial.verify(nonce, bad, failed) }
+            assertFalse(failed.any { "passed" in it })
+        }
+    }
+
+    @Test fun privatePropertyReaderCanWalkAllSiblingAndParentLinks() {
+        val pid = "OD22_MANAGER 120\n"
+        val msg = "OD22_LISTEN\nOD22_SET 120 servicemanager.ready=true\n"
+        val area = GuestRegistry.snapshot(pid, msg, true)
+        val b = ByteBuffer.wrap(area).order(ByteOrder.LITTLE_ENDIAN)
+        fun read(key: String): String? {
+            var root = 128
+            for (part in key.split('.')) {
+                var offset = b.getInt(root + 16)
+                while (offset != 0) {
+                    root = 128 + offset
+                    val len = b.getInt(root)
+                    val found = String(area, root + 20, len)
+                    if (part == found) break
+                    val smaller = part.length < len || (part.length == len && part < found)
+                    offset = b.getInt(root + if (smaller) 8 else 12)
+                }
+                if (offset == 0) return null
+            }
+            val prop = b.getInt(root + 4)
+            if (prop == 0) return null
+            return String(area, 128 + prop + 4, b.getInt(128 + prop) ushr 24)
+        }
+        assertEquals("true", read("servicemanager.ready"))
+        assertEquals("35", read("ro.build.version.sdk"))
+        assertEquals("15", read("ro.build.version.release"))
+        assertEquals("REL", read("ro.build.version.all_codenames"))
+        assertEquals("arm64-v8a", read("ro.product.cpu.abilist64"))
+        assertNull(read("sys.boot_completed"))
+        assertNull(read("ro.product.cpu.abilist32"))
+        assertThrows(LayoutError::class.java) { GuestRegistry.snapshot(pid, msg.replace("120", "222"), true) }
+    }
+
+    @Test fun stageVerifiedModulesExtensionAndBootJarsOnBothFilesystems() {
+        val path = System.getenv("ORIGIN_FS_FIXTURES")
+        assumeTrue(!path.isNullOrBlank())
+        val fixtures = File(requireNotNull(path))
+        val base = folder.newFolder()
+        for (format in listOf("erofs", "ext4")) {
+            Arm64Trial.inWorkspace(base) { dir ->
+                File(fixtures, "modules.$format").inputStream().use { input ->
+                    val tree = ImageTree.open(RawImage(input.channel, true), true)
+                    val stager = TrialStager(dir, mutableListOf()) {}
+                    val guest = stager.prepare(tree)
+                    stager.prepareArt(tree, "dex\n039\u0000".toByteArray() + ByteArray(104), true)
+                    stager.prepareBinder(tree, File(fixtures, "probe.elf").readBytes())
+                    stager.prepareManager(tree, "fixture".toByteArray())
+                    val framework = stager.Framework(tree, null)
+                    assertFalse(File(guest.root, APP_PROCESS).exists())
+                    framework.nativeFiles()
+                    assertEquals(jars, framework.bootJars())
+                    for (name in jars + listOf(APP_PROCESS, "/system_ext/lib64/libfixture_ext.so",
+                        "/system/framework/framework-res.apk", "$APP_CONFIG/ld.config.txt")) {
+                        val file = File(guest.root, name)
+                        assertTrue(name, file.isFile)
+                        assertFalse(Files.getPosixFilePermissions(file.toPath()).any { it.name.endsWith("WRITE") })
+                    }
+                    assertFalse(File(guest.root, "/system/bin/init").exists())
+                    assertFalse(File(guest.root, "/dev/__properties__").exists())
+                }
+            }
+            assertTrue(base.listFiles()!!.isEmpty())
+        }
+    }
+}

@@ -71,10 +71,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
     private fun module(tree: ImageTree, base: String, key: String, read: (ImageTree, String) -> Unit) {
         val path = "${base}apex/$key"
         val paths = mutableListOf(path, "$path.apex", "$path.capex")
-        if (key == STATS_APEX) {
+        if (key in FrameworkTrial.modules) {
             // A packaging alias never changes the required APEX manifest identity.
-            paths += "${base}apex/com.google.android.os.statsd.apex"
-            paths += "${base}apex/com.google.android.os.statsd.capex"
+            val alias = key.replaceFirst("com.android.", "com.google.android.")
+            paths += "${base}apex/$alias.apex"
+            paths += "${base}apex/$alias.capex"
         }
         val candidates = paths.mapNotNull { name ->
             tree.find(name)?.let { name to it }
@@ -295,8 +296,8 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         report += "Guest service client · ARM64 · ${dependencies.size} libraries checked"
     }
 
-    fun publishReady(loader: String, received: String) {
-        writeBytes("/dev/__properties__", GuestRegistry.snapshot(loader, received))
+    fun publishReady(loader: String, received: String, framework: Boolean = false) {
+        writeBytes("/dev/__properties__", GuestRegistry.snapshot(loader, received, framework))
     }
 
     // A bootstrap executable must use the corresponding files from the
@@ -372,6 +373,170 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         }
         layout("libc.so" in seen, "No Bionic dependency for $program")
         return seen
+    }
+
+    // Only the framework trial can read the optional verified system_ext.
+    // No product, vendor, boot or host files enter the guest.
+    inner class Framework(private val tree: ImageTree, private val extension: ImageTree?) {
+        private val base = if (tree.find("system")?.directory == true) "system/" else ""
+        private val ext = extension ?: tree
+        private val extBase = when {
+            extension != null -> ""
+            tree.find("system_ext")?.directory == true -> "system_ext/"
+            else -> base + "system_ext/"
+        }
+        private val sources = buildMap<String, Pair<ImageTree, String>> {
+            for ((image, prefix) in listOf(tree to base, ext to extBase)) {
+                val dir = image.find(prefix + "apex")?.takeIf { it.directory } ?: continue
+                val names = image.children(dir).keys
+                for (key in FrameworkTrial.modules) {
+                    val alias = key.replaceFirst("com.android.", "com.google.android.")
+                    if (listOf(key, "$key.apex", "$key.capex", "$alias.apex", "$alias.capex").any { it in names }) {
+                        layout(put(key, image to prefix) == null, "Duplicate framework module $key")
+                    }
+                }
+            }
+        }
+        private fun open(key: String, read: (ImageTree, String) -> Unit) {
+            val (image, prefix) = sources[key] ?: throw LayoutError("Missing framework module $key")
+            try { module(image, prefix, key, read) }
+            catch (e: LayoutError) { throw LayoutError("$key · ${e.message}") }
+        }
+
+        fun nativeFiles() {
+            copy(tree, base + "bin/app_process64", APP_PROCESS)
+            val binary = TrialElf.read(output(APP_PROCESS))
+            report += "app_process64 · ARM64 · PT_INTERP ${ManagerLinker.describe(binary.interpreter)}"
+            layout(binary.entry && binary.interpreter in setOf(INTERP, LINKER),
+                "app_process64 · unsupported entry or linker")
+            val extra = linkedSetOf("/system_ext/lib64")
+            val libraries = linkedSetOf<String>()
+            val pending = ArrayDeque<Pair<String, String>>()
+            val missing = linkedMapOf<String, String>()
+            fun visit(parent: String, elf: TrialElf) {
+                for (name in elf.needed) {
+                    if (libraries.add(name)) pending.addLast(parent to name)
+                    layout(libraries.size <= 512, "Too many app_process64 dependencies")
+                }
+            }
+            fun resolve(name: String, path: String) {
+                val elf = try { TrialElf.read(output(path)) }
+                catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
+                visit(name, elf)
+            }
+            visit("app_process64", binary)
+            val providers = listOf(STATS_APEX, "com.android.media", "com.android.neuralnetworks",
+                "com.android.permission", "com.android.tethering", "com.android.btservices").filter { it in sources }
+            var passes = 0
+            while (pending.isNotEmpty()) {
+                while (pending.isNotEmpty()) {
+                    val (parent, name) = pending.removeFirst()
+                    val existing = (ArtTrial.libraryDirs + extra).firstOrNull { output("$it/$name").isFile }
+                    val path = when {
+                        existing != null -> "$existing/$name"
+                        tree.find(base + "lib64/$name")?.regular == true ->
+                            "/system/lib64/$name".also { copy(tree, base + "lib64/$name", it) }
+                        ext.find(extBase + "lib64/$name")?.regular == true ->
+                            "/system_ext/lib64/$name".also { copy(ext, extBase + "lib64/$name", it) }
+                        else -> { missing[name] = parent; continue }
+                    }
+                    resolve(name, path)
+                }
+                if (missing.isEmpty() || ++passes > 4) break
+                for (key in providers) {
+                    if (missing.isEmpty()) break
+                    open(key) { image, prefix ->
+                        for (name in missing.keys.toList()) {
+                            val from = prefix + "lib64/$name"
+                            if (image.find(from)?.regular != true) continue
+                            val dir = "/apex/$key/lib64"
+                            if (dir !in ArtTrial.libraryDirs) extra += dir
+                            copy(image, from, "$dir/$name")
+                            missing.remove(name)
+                            resolve(name, "$dir/$name")
+                        }
+                    }
+                }
+            }
+            if (missing.isNotEmpty()) {
+                report += "Unresolved native libraries · ${missing.size}"
+                missing.entries.take(16).forEach { (name, parent) -> report += "$parent needs $name" }
+                throw LayoutError("Incomplete app_process64 library set")
+            }
+            layout(libraries.containsAll(listOf("libandroid_runtime.so", "libbinder.so", "libc.so")),
+                "app_process64 · missing framework dependencies")
+            writeBytes("/$APP_CONFIG/ld.config.txt", ArtTrial.linkerConfig(true, extra.toList()).toByteArray())
+            report += "app_process64 · ${libraries.size} libraries checked"
+        }
+
+        fun bootJars(): List<String> {
+            val props = listOf("build.prop", "etc/build.prop").flatMap { path ->
+                val file = tree.find(base + path)
+                if (file?.regular == true) tree.prefix(file, 262144)?.toString(Charsets.UTF_8)?.lines().orEmpty()
+                else emptyList()
+            }.map { it.trim() }
+            fun confirmed(key: String, value: String) =
+                "ro.build.version.$key=$value" in props || "ro.system.build.version.$key=$value" in props
+            layout(confirmed("sdk", "35") && confirmed("release", "15") &&
+                (confirmed("codename", "REL") || confirmed("all_codenames", "REL")),
+                "Cannot confirm release Android 15 for the framework profile")
+            report += "Guest profile · verified Android 15 release · ARM64-only test"
+            val parts = linkedMapOf<String, List<String>>()
+            fun fragment(key: String, image: ImageTree, prefix: String) {
+                val node = image.find(prefix + FrameworkTrial.fragment) ?: return
+                layout(node.regular && node.size in 0..262144L, "$key · invalid boot class path file")
+                parts[key] = try { FrameworkTrial.parse(image.readFile(node, 0, node.size.toInt())) }
+                catch (e: LayoutError) { throw LayoutError("$key · ${e.message}") }
+            }
+            fragment("system", tree, base)
+            layout("system" in parts, "Missing /system/etc/classpaths/bootclasspath.pb")
+            val bad = mutableListOf<String>()
+            fun jar(image: ImageTree, source: String, path: String) {
+                if (output(path).isFile) return // already checked by the core ART trial
+                if (image.find(source)?.regular != true) {
+                    bad += "$path · no regular file"
+                    return
+                }
+                copy(image, source, path)
+                try { checkJar(output(path)) }
+                catch (e: LayoutError) {
+                    val stem = source.substringBeforeLast('/') + "/arm64/boot-" +
+                        path.substringAfterLast('/').removeSuffix(".jar") + ".vdex"
+                    val vdex = if (image.find(stem)?.regular == true) " · companion VDEX present" else ""
+                    bad += "${e.message}$vdex"
+                }
+            }
+            for (key in sources.keys.sorted()) {
+                open(key) { image, prefix ->
+                    fragment(key, image, prefix)
+                    val names = parts[key].orEmpty()
+                    layout(names.all { FrameworkTrial.moduleOf(it) == key }, "$key · foreign JAR path")
+                    for (path in names + parts.getValue("system").filter { FrameworkTrial.moduleOf(it) == key })
+                        jar(image, prefix + path.removePrefix("/apex/$key/"), path)
+                }
+            }
+            val ordered = FrameworkTrial.ordered(parts)
+            report += "Boot class path · ${parts.size} fragments · ${ordered.size} API 35 JARs"
+            for (path in ordered) {
+                when {
+                    path.startsWith("/system/") -> jar(tree, base + path.removePrefix("/system/"), path)
+                    path.startsWith("/system_ext/") -> jar(ext, extBase + path.removePrefix("/system_ext/"), path)
+                    !output(path).isFile && bad.none { path in it } -> bad += "$path · missing module"
+                }
+            }
+            if (bad.isNotEmpty()) {
+                report += bad.take(16)
+                throw LayoutError("Framework · ${bad.size} unusable boot JARs")
+            }
+            val res = "/system/framework/framework-res.apk"
+            copy(tree, base + "framework/framework-res.apk", res)
+            ZipFile(output(res)).use {
+                layout(it.getEntry("resources.arsc") != null && it.getEntry("AndroidManifest.xml") != null,
+                    "Missing framework resources")
+            }
+            report += "Framework · boot JAR DEX headers and framework resources checked"
+            return ordered
+        }
     }
 
     private fun dexHeader(bytes: ByteArray): Boolean =

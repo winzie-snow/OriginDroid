@@ -202,22 +202,24 @@ internal object Arm64Trial {
     @Synchronized
     internal fun <T> inWorkspace(base: File, block: (File) -> T): T {
         // Keep the private log socket within sockaddr_un.sun_path on Android.
-        val work = File(base, "od23")
+        val work = File(base, "od24")
         clear(work)
         layout(work.mkdir(), "Cannot create private trial space")
         return try { block(work) } finally { clear(work) }
     }
 
     fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
-            progress: (String) -> Unit, probe: ByteArray? = null, binder: ByteArray? = null): List<String> {
+            progress: (String) -> Unit, probe: ByteArray? = null, binder: ByteArray? = null,
+            framework: Boolean = false): List<String> {
         require(binder == null || probe != null)
-        val kind = if (binder != null) "Binder" else if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.23 · Android 15 ARM64 $kind test")
+        require(!framework || binder != null)
+        val kind = if (framework) "framework" else if (binder != null) "Binder" else if (probe == null) "file" else "ART"
+        val report = mutableListOf("OriginDroid 0.24 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
             inWorkspace(base) { work ->
-                TrialImages.withSystem(source, file, work, report, progress) { tree ->
+                TrialImages.withImages(source, file, work, report, progress, framework) { tree, ext ->
                     val stager = TrialStager(work, report, progress)
                     val guest = stager.prepare(tree)
                     assess(guest, report) { step -> invoke(work, command(tool, guest, step), step.label, progress) }
@@ -232,7 +234,26 @@ internal object Arm64Trial {
                             trial.exchange()
                             report += "Preparing guest servicemanager"
                             val linker = stager.prepareManager(tree, BinderTrial.currentContext())
-                            trial.manager(linker, stager::publishReady) { stager.prepareRegistryClient(tree) }
+                            val jars = if (framework) {
+                                report += "Preparing Android framework"
+                                val files = stager.Framework(tree, ext)
+                                files.nativeFiles()
+                                val check = FrameworkTrial.command(tool, guest)
+                                val diagnostics = ArtDiagnostics()
+                                TrialLog.open(guest.root).use { log ->
+                                    try {
+                                        FrameworkTrial.verifyListing(invoke(work, check, "app_process64 dependencies",
+                                            progress, log, diagnostics, 40))
+                                    } catch (e: LayoutError) {
+                                        report += diagnostics.failure(log != null)
+                                        throw e
+                                    }
+                                }
+                                report += "app_process64 · framework, Binder and runtime libc.so resolved"
+                                files.bootJars()
+                            } else emptyList()
+                            trial.manager(linker, { pid, message -> stager.publishReady(pid, message, framework) },
+                                jars) { stager.prepareRegistryClient(tree) }
                         }
                     }
                 }
@@ -251,7 +272,8 @@ internal object Arm64Trial {
         } catch (_: RuntimeException) {
             report += "Stopped · unsupported image or process setup"
         }
-        return report + if (binder != null) "Standalone service test only. No init, Zygote, system_server or launcher."
+        return report + if (framework) "Framework tool test only. No init, Zygote, system_server or launcher."
+        else if (binder != null) "Standalone service test only. No init, Zygote, system_server or launcher."
         else "No init, Android services or launcher started. This test cannot confirm a boot."
     }
 }

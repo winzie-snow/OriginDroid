@@ -58,6 +58,10 @@ class BinderTrialTest {
         val lib = folder.newFolder()
         val trial = BinderTrial(guest, lib, work, mutableListOf()) {}
         for (step in BinderStep.values()) {
+            if (step == BinderStep.FRAMEWORK) {
+                assertThrows(IllegalArgumentException::class.java) { trial.command(step, session) }
+                continue // Validated commands are checked by FrameworkTrialTest.
+            }
             val link = if (step == BinderStep.LIST || step == BinderStep.SERVICE) ManagerLinker.APEX else null
             val builder = trial.command(step, session, if (step == BinderStep.CLIENT) nonce else "", link)
             val args = builder.command()
@@ -89,7 +93,7 @@ class BinderTrialTest {
                 BinderStep.CLIENT -> assertEquals(listOf(BINDER_PROBE, "client", nonce), cmd)
                 BinderStep.READ -> assertEquals(listOf(BINDER_PROBE, "read-ready"), cmd)
                 BinderStep.REGISTRY -> assertEquals(listOf(SERVICE_TOOL, "list"), cmd)
-                BinderStep.DRIVER, BinderStep.REGISTRY_DRIVER, BinderStep.POLICY, BinderStep.LISTENER -> fail()
+                else -> fail()
             }
         }
         assertThrows(IllegalArgumentException::class.java) { trial.command(BinderStep.CLIENT, session, "short") }

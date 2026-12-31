@@ -31,7 +31,7 @@ internal object ArtTrial {
     // those requests back to the same guest objects, with no second Bionic.
     // The dir rules match the executable, not library search locations.
     // Bionic can keep /proc/self/exe when realpath fails in the trial root.
-    fun linkerConfig(binder: Boolean = false): String = buildString {
+    fun linkerConfig(binder: Boolean = false, extra: List<String> = emptyList()): String = buildString {
         appendLine("dir.art = ${DALVIK.substringBeforeLast('/')}")
         if (binder) appendLine("dir.art = /system/bin")
         appendLine("dir.art = /proc/self")
@@ -39,7 +39,7 @@ internal object ArtTrial {
         appendLine("additional.namespaces = com_android_art")
         appendLine("namespace.default.isolated = true")
         appendLine("namespace.default.visible = true")
-        appendLine("namespace.default.search.paths = ${libraryDirs.joinToString(":")}")
+        appendLine("namespace.default.search.paths = ${(libraryDirs + extra).joinToString(":")}")
         appendLine("namespace.com_android_art.isolated = true")
         appendLine("namespace.com_android_art.visible = true")
         appendLine("namespace.com_android_art.links = default")
@@ -66,20 +66,23 @@ internal object ArtTrial {
             "-b", "/dev/urandom:/dev/urandom:ro", "--") + argv
         return ProcessBuilder(args).directory(guest.root).apply {
             // No LD_LIBRARY_PATH override to conceal a missing config path.
-            environment().apply {
-                clear()
-                put("PATH", "/system/bin:/apex/com.android.art/bin")
-                put("ANDROID_ROOT", "/system")
-                put("ANDROID_RUNTIME_ROOT", "/apex/com.android.runtime")
-                put("ANDROID_ART_ROOT", "/apex/com.android.art")
-                put("ANDROID_I18N_ROOT", "/apex/com.android.i18n")
-                put("ANDROID_TZDATA_ROOT", "/apex/com.android.tzdata")
-                put("ANDROID_DATA", "/data")
-                put("ANDROID_APEX_DATA", "/data/misc/apexdata")
-                put("TMPDIR", "/data/local/tmp")
-                put("BOOTCLASSPATH", classPath)
-            }
+            environment(environment(), classPath)
         }
+    }
+
+    fun environment(env: MutableMap<String, String>, cp: String) = with(env) {
+        clear()
+        put("PATH", "/system/bin:/apex/com.android.art/bin")
+        put("ANDROID_ROOT", "/system")
+        put("ANDROID_RUNTIME_ROOT", "/apex/com.android.runtime")
+        put("ANDROID_ART_ROOT", "/apex/com.android.art")
+        put("ANDROID_I18N_ROOT", "/apex/com.android.i18n")
+        put("ANDROID_TZDATA_ROOT", "/apex/com.android.tzdata")
+        put("ANDROID_DATA", "/data")
+        put("ANDROID_APEX_DATA", "/data/misc/apexdata")
+        put("TMPDIR", "/data/local/tmp")
+        if (cp.isNotEmpty()) put("BOOTCLASSPATH", cp)
+        Unit
     }
 
     fun assess(nonce: String, report: MutableList<String>, run: (ArtStep) -> TrialResult) {

@@ -13,6 +13,7 @@ internal enum class BinderStep(val label: String) {
     DRIVER("Private binderd"), PEER("Binder peer"), CLIENT("Binder client"),
     LIST("servicemanager dependencies"), SERVICE("servicemanager"), QUERY("Manager inquiry"),
     REGISTRY_DRIVER("Registry binderd"), POLICY("Private registry policy"),
+    FRAMEWORK("app_process64 tool"),
     LISTENER("Private readiness socket"), READ("Guest property reader"), REGISTRY("Guest service list")
 }
 
@@ -128,7 +129,12 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
     }
 
     internal fun command(step: BinderStep, dir: File, nonce: String = "",
-                         linker: ManagerLinker? = null): ProcessBuilder {
+                         linker: ManagerLinker? = null, jars: List<String> = emptyList()): ProcessBuilder {
+        if (step == BinderStep.FRAMEWORK) {
+            require(linker == null)
+            return FrameworkTrial.command(File(lib, "libtawcroot.so"), guest, dir, jars, nonce)
+        }
+        require(jars.isEmpty())
         require(if (step == BinderStep.CLIENT) challenge.matches(nonce) else nonce.isEmpty())
         require((linker != null) == (step == BinderStep.LIST || step == BinderStep.SERVICE))
         val mode = when (step) {
@@ -162,7 +168,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
             BinderStep.QUERY -> listOf(BINDER_PROBE, "manager")
             BinderStep.READ -> listOf(BINDER_PROBE, "read-ready")
             BinderStep.REGISTRY -> listOf(SERVICE_TOOL, "list")
-            BinderStep.DRIVER, BinderStep.REGISTRY_DRIVER, BinderStep.POLICY, BinderStep.LISTENER -> error("Unexpected helper command")
+            else -> error("Unexpected helper command")
         }
         return ProcessBuilder(args).directory(guest.root).apply {
             environment().apply {
@@ -194,24 +200,25 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
 
     private val kmsg = File(guest.root, "dev/kmsg")
     private inner class Session(val dir: File, val log: TrialLog?) {
-        val diagnostics = ArtDiagnostics()
+        var diagnostics = ArtDiagnostics()
         private val children = mutableListOf<Child>()
-        fun start(step: BinderStep, nonce: String = "", linker: ManagerLinker? = null): Child {
+        fun start(step: BinderStep, nonce: String = "", linker: ManagerLinker? = null,
+                  jars: List<String> = emptyList()): Child {
             progress("Running ${step.label}…")
             val out = File(dir, "${step.name}.out")
             val err = File(dir, "${step.name}.err")
             val process = try {
-                command(step, dir, nonce, linker).redirectOutput(out).redirectError(err).start()
+                command(step, dir, nonce, linker, jars).redirectOutput(out).redirectError(err).start()
             } catch (_: IOException) { throw LayoutError("${step.label} · could not start") }
             try { process.outputStream.close() } catch (_: IOException) { /* Child exited. */ }
             return Child(step, process, out, err).also { children += it }
         }
 
-        fun waitFor(label: String, done: () -> Boolean) {
+        fun waitFor(label: String, seconds: Long = 12, done: () -> Boolean) {
             val start = System.nanoTime()
             while (true) {
                 progress("$label…")
-                layout(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(12), "$label · timed out")
+                layout(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(seconds), "$label · timed out")
                 layout(kmsg.length() <= LIMIT && children.all { it.out.length() + it.err.length() <= LIMIT },
                     "$label · output limit")
                 children.firstOrNull { it.step == BinderStep.POLICY }?.requireLive()
@@ -222,7 +229,9 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
 
         fun failure() {
             log?.drain(diagnostics)
-            val messages = listOf(prefix(kmsg)) + children.asReversed().map { prefix(it.err) }
+            val messages = if (children.lastOrNull()?.step == BinderStep.FRAMEWORK)
+                listOf(prefix(children.last().err), prefix(kmsg))
+            else listOf(prefix(kmsg)) + children.asReversed().map { prefix(it.err) }
             diagnostics.stderr(messages.joinToString("\n"))
             report += diagnostics.failure(log != null)
         }
@@ -323,7 +332,25 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         }
     }
 
-    fun manager(linker: ManagerLinker, publish: (String, String) -> Unit, prepareClient: () -> Unit) {
+    private fun Session.framework(driver: Child, server: Child, policy: Child, jars: List<String>) {
+        report += "Starting app_process64 · tool mode"
+        log?.drain(diagnostics)
+        diagnostics = ArtDiagnostics()
+        val nonce = ArtTrial.challenge()
+        start(BinderStep.FRAMEWORK, nonce, jars = jars).use { client ->
+            waitFor("Waiting for the guest Android framework", 90) {
+                driver.requireLive()
+                server.requireLive()
+                !client.process.isAlive
+            }
+            policy.requireLive()
+            RegistryPolicy.verify(prefix(server.err), prefix(policy.out), complete = true)
+            FrameworkTrial.verify(nonce, client.result(), report)
+        }
+    }
+
+    fun manager(linker: ManagerLinker, publish: (String, String) -> Unit,
+                jars: List<String> = emptyList(), prepareClient: () -> Unit) {
         session("manager") {
             start(BinderStep.LIST, linker = linker).use { listing ->
                 waitFor("Checking servicemanager libraries") { !listing.process.isAlive }
@@ -364,6 +391,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                             report += "Guest policy · manager add verified"
                             prepareClient()
                             registry(driver, server, policy)
+                            if (jars.isNotEmpty()) framework(driver, server, policy, jars)
                         }
                     }
                 }

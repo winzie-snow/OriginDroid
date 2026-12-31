@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.winzie.origindroid
+
+import java.io.File
+import java.nio.ByteBuffer
+
+internal const val APP_PROCESS = "/system/bin/app_process64"
+internal const val APP_CONFIG = "framework-linkerconfig"
+internal const val FRAMEWORK = "/system/framework/framework.jar"
+
+/** The host app never loads guest classes. Only validated paths in the
+ * verified image can contribute to the new guest process's class path. */
+internal object FrameworkTrial {
+    const val fragment = "etc/classpaths/bootclasspath.pb"
+    val modules = setOf("art", "i18n", "conscrypt", "adservices", "appsearch", "btservices",
+        "bluetooth", "configinfrastructure", "devicelock", "extservices", "healthfitness",
+        "ipsec", "media", "mediaprovider", "neuralnetworks", "nfcservices", "ondevicepersonalization",
+        "os.statsd", "permission", "profiling", "scheduling", "sdkext", "tethering", "uwb",
+        "virt", "wifi").map { "com.android.$it" }.toSet()
+    private val jarPath = Regex("""/(?:system(?:_ext)?/framework|apex/(com\.android\.[a-z0-9_.]+)/javalib)/[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\.jar""")
+    private val validNonce = Regex("[0-9a-f]{32}")
+    private val apiNames = mapOf("S" to 31, "Sv2" to 32, "Tiramisu" to 33, "UpsideDownCake" to 34,
+        "VanillaIceCream" to 35, "Baklava" to 36)
+
+    private fun level(value: String?, default: Int): Int {
+        if (value.isNullOrEmpty()) return default
+        return value.toIntOrNull()?.takeIf { it in 1..10000 } ?: apiNames[value]
+            ?: throw LayoutError("Unsupported boot class path SDK constraint")
+    }
+
+    fun moduleOf(path: String): String? {
+        val match = jarPath.matchEntire(path) ?: throw LayoutError("Unsupported guest boot JAR path")
+        val key = match.groupValues[1].ifEmpty { return null }
+        layout(key in modules, "Unsupported boot JAR module")
+        return key
+    }
+
+    // packages/modules/common/proto/classpaths.proto. Only BOOTCLASSPATH
+    // (1), never system server or compilation lists.
+    fun parse(bytes: ByteArray): List<String> {
+        layout(bytes.size <= 262144, "Oversized boot class path fragment")
+        val paths = mutableListOf<String>()
+        var entries = 0
+        try {
+            val top = Wire(ByteBuffer.wrap(bytes))
+            top.fields outer@{ tag ->
+                if (tag != 10) return@outer false
+                require(++entries <= 512)
+                val item = top.message()
+                var path: String? = null
+                var kind: Long? = null
+                var min: String? = null
+                var max: String? = null
+                item.fields child@{ field ->
+                    when (field) {
+                        10 -> { require(path == null); path = item.text() }
+                        16 -> { require(kind == null); kind = item.number() }
+                        26 -> { require(min == null); min = item.text() }
+                        34 -> { require(max == null); max = item.text() }
+                        else -> return@child false
+                    }
+                    true
+                }
+                require(kind in setOf(1L, 2L, 3L, 4L) && path != null)
+                if (kind == 1L && 35 in level(min, 1)..level(max, 10000)) {
+                    val jar = requireNotNull(path)
+                    moduleOf(jar)
+                    paths.add(jar)
+                }
+                true
+            }
+        } catch (_: RuntimeException) {
+            throw LayoutError("Malformed boot class path fragment")
+        }
+        return paths
+    }
+
+    fun ordered(parts: Map<String, List<String>>): List<String> {
+        val art = "com.android.art"
+        layout(parts.keys.all { it == "system" || it in modules }, "Unknown boot class path origin")
+        val paths = listOf(art, "system").plus((parts.keys - art - "system").sorted())
+            .flatMap { parts[it].orEmpty() }
+        validate(paths)
+        return paths
+    }
+
+    private fun validate(paths: List<String>) {
+        layout(paths.size in 1..160 && paths.distinct().size == paths.size &&
+            paths.joinToString(":").length < 16384, "Empty, repeated or excessive boot class path")
+        paths.forEach { moduleOf(it) }
+        layout(paths.first() == ArtTrial.jars.first() && paths.containsAll(ArtTrial.jars),
+            "Framework class path missing required ART libraries")
+        layout(FRAMEWORK in paths, "Framework class path missing framework.jar")
+    }
+
+    // No zygote flags, init scripts, user commands or shell.
+    fun command(tool: File, guest: TrialRoot, session: File? = null, jars: List<String> = emptyList(),
+                nonce: String = ""): ProcessBuilder {
+        val args = mutableListOf(tool.absolutePath, "-r", guest.root.absolutePath, "--host-user",
+            "-b", "/dev/urandom:/dev/urandom:ro", "-b",
+            File(guest.root, APP_CONFIG).absolutePath + ":/linkerconfig:ro")
+        val cp = jars.joinToString(":")
+        if (session == null) {
+            require(nonce.isEmpty() && jars.isEmpty())
+            args += listOf("--", LINKER, "--list", APP_PROCESS)
+        } else {
+            require(validNonce.matches(nonce))
+            validate(jars)
+            args += listOf("--owners", "-b", File(session, "binderfs").absolutePath + ":/dev/binderfs",
+                "--", APP_PROCESS, "-Xbootclasspath:$cp", "-Xbootclasspath-locations:$cp",
+                "-Ximage:/system/non-existent/boot.art", "-Xnoimage-dex2oat",
+                "-Djava.io.tmpdir=/data/local/tmp", "-cp", PROBE_PATH,
+                "/system/bin", "OriginFramework", nonce)
+        }
+        return ProcessBuilder(args).directory(guest.root).apply {
+            ArtTrial.environment(environment(), cp)
+        }
+    }
+
+    fun verifyListing(result: TrialResult) {
+        layout(result.exit == 0, "app_process64 dependencies · " + result.hint())
+        layout(!result.configRejected(), "app_process64 · guest linker configuration rejected")
+        val rows = result.text.lineSequence().map { it.trim().split(Regex("\\s+")).take(3) }.toList()
+        for (name in listOf("libandroid_runtime.so", "libbinder.so", "libc.so")) {
+            val dir = if (name == "libc.so") BIONIC else "/system/lib64"
+            layout(rows.filter { it.firstOrNull() == name } == listOf(listOf(name, "=>", "$dir/$name")),
+                "app_process64 · expected $dir/$name")
+        }
+    }
+
+    fun verify(nonce: String, result: TrialResult, report: MutableList<String>) {
+        require(validNonce.matches(nonce))
+        val markers = result.text.lines().filter { it.startsWith("OD24_") }
+        val expected = listOf("OD24_ENTER", "OD24_FRAMEWORK", "OD24_PARCEL",
+            "OD24_OK ${nonce.reversed()} android.os.IServiceManager")
+        val stages = listOf("OriginFramework.main", "API 35 and ZygoteInit class", "Parcel round trip",
+            "Java service lookup and ping")
+        var seen = 0
+        while (seen < expected.size && markers.getOrNull(seen) == expected[seen]) seen++
+        for (i in 0 until minOf(3, seen)) report += "Framework · ${stages[i]} confirmed"
+        val stage = stages.getOrNull(seen) ?: "process exit"
+        layout(result.exit == 0, "app_process64 · $stage · ${result.hint()}")
+        layout(!result.configRejected(), "app_process64 · linker configuration rejected")
+        layout(markers == expected, "app_process64 · $stage · missing or unexpected evidence")
+        report += "Java Binder · manager [android.os.IServiceManager] · ping answered"
+        report += "Framework test passed · app_process64 tool exited 0"
+    }
+}

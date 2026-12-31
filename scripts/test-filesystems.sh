@@ -69,6 +69,10 @@ record("modules/system/lib64/libstats_testdep.so",["libc.so"])
 record("art/bin/dalvikvm64",["libnativehelper.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/bin/servicemanager",["libbinder.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/bin/service",["libbinder.so","libc.so"],b"/system/bin/linker64")
+record("modules/system/bin/app_process64",["libandroid_runtime.so","libbinder.so","libc.so"],b"/system/bin/linker64")
+record("modules/system/lib64/libandroid_runtime.so",["libart.so","libfixture_ext.so"])
+(base/"modules/system_ext/lib64").mkdir(parents=True)
+record("modules/system_ext/lib64/libfixture_ext.so",["libm.so"])
 (base/"modules/system/etc/init/servicemanager.rc").write_text(
     "service servicemanager /system/bin/servicemanager\n    class core\n    user system\n    group system readproc\n")
 record("modules/system/lib64/libbinder.so",["libsmdep.so","libc.so"])
@@ -100,6 +104,26 @@ for name in ("core-oj","core-libart","okhttp","bouncycastle","apache-xml"):
     jar(base/"art",name)
 jar(apex/"com.android.i18n","core-icu4j")
 jar(apex/"com.android.conscrypt","conscrypt")
+def fragment(parent,paths):
+    dest=parent/"etc/classpaths"
+    dest.mkdir(parents=True,exist_ok=True)
+    data=bytearray()
+    for path in paths:
+        msg=bytes([10,len(path)])+path.encode()+bytes([16,1])
+        data+=bytes([10,len(msg)])+msg
+    (dest/"bootclasspath.pb").write_bytes(data)
+fragment(base/"art",["/apex/com.android.art/javalib/"+j+".jar"
+                     for j in ("core-oj","core-libart","okhttp","bouncycastle","apache-xml")])
+fragment(apex/"com.android.i18n",["/apex/com.android.i18n/javalib/core-icu4j.jar"])
+fragment(apex/"com.android.conscrypt",["/apex/com.android.conscrypt/javalib/conscrypt.jar"])
+fragment(base/"modules/system",["/system/framework/framework.jar","/system_ext/framework/fixture.jar"])
+for name in ("system/framework/framework.jar","system_ext/framework/fixture.jar"):
+    dest=base/"modules"/name
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(dest,"w") as z: z.writestr("classes.dex",b"dex\n039\0"+bytes(104))
+with zipfile.ZipFile(base/"modules/system/framework/framework-res.apk","w") as z:
+    z.writestr("resources.arsc",b"fixture")
+    z.writestr("AndroidManifest.xml",b"fixture")
 (apex/"com.android.i18n/lib64").mkdir()
 record("modules/system/apex/com.android.i18n/lib64/libicu_jni.so",["libc.so"])
 (apex/"com.android.i18n/lib64/liboutside.so").symlink_to("/outside")
@@ -107,7 +131,8 @@ record("modules/system/apex/com.android.i18n/lib64/libicu_jni.so",["libc.so"])
 (apex/"com.android.i18n/etc/icu/icudt75l.dat").write_bytes(b"test")
 (apex/"com.android.tzdata/etc/tz").mkdir(parents=True)
 (apex/"com.android.tzdata/etc/tz/tzdata").write_bytes(b"test")
-props = "ro.zygote=zygote64\nro.build.version.sdk=35\n" + "unknown=PRIVATE_FIXTURE\n"*3300
+props = ("ro.zygote=zygote64\nro.build.version.sdk=35\nro.build.version.release=15\n" +
+         "ro.build.version.codename=REL\n" + "unknown=PRIVATE_FIXTURE\n"*3300)
 (base/"modules/system/build.prop").write_text(props)
 (base/"modules/system/etc/init/hw/init.zygote64.rc").write_text(
     "service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server\n" +
