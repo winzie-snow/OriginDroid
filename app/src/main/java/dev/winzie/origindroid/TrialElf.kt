@@ -54,7 +54,11 @@ internal data class TrialElf(val interpreter: String?, val needed: Set<String>, 
                     }
                     3L -> {
                         layout(interp == null && len in 2..192, "Invalid ELF interpreter")
-                        interp = text(bytes(off, len.toInt()), 0)
+                        val raw = bytes(off, len.toInt())
+                        val path = text(raw, 0)
+                        layout((path.length until raw.limit()).all { raw.octet(it) == 0 },
+                            "Unexpected bytes after ELF interpreter")
+                        interp = path
                     }
                 }
             }

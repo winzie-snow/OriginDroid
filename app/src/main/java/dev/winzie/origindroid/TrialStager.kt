@@ -110,7 +110,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             val linker = TrialElf.read(output(LINKER))
             layout(linker.entry && linker.interpreter == null && linker.needed.isEmpty(),
                 "Expected a standalone ARM64 linker64")
-            for (name in listOf("libc.so", "libm.so", "libdl.so", "libdl_android.so")) {
+            for (name in ManagerLinker.bionicNames) {
                 val path = prefix + "lib64/bionic/$name"
                 if (name == "libdl_android.so" && runtime.find(path)?.regular != true) continue
                 copy(runtime, path, "$BIONIC/$name")
@@ -242,14 +242,25 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         Files.createSymbolicLink(output("/dev/binder").toPath(), Paths.get("binderfs/binder"))
     }
 
-    fun prepareManager(tree: ImageTree, appContext: ByteArray) {
+    fun prepareManager(tree: ImageTree, appContext: ByteArray): ManagerLinker {
         val base = if (tree.find("system")?.directory == true) "system/" else ""
         copy(tree, base + "bin/servicemanager", MANAGER)
         val program = TrialElf.read(output(MANAGER))
-        layout(program.entry && program.interpreter in setOf(INTERP, LINKER),
-            "Unsupported servicemanager interpreter")
-        val libs = resolveLibraries(tree, base, MANAGER, program)
+        val linker = ManagerLinker.select(program, report)
+        val bootstrap = linker == ManagerLinker.BOOTSTRAP
+        if (bootstrap) {
+            copyBootstrap(tree, base, BOOT_LINKER)
+            val loader = TrialElf.read(output(BOOT_LINKER))
+            layout(loader.entry && loader.interpreter == null && loader.needed.isEmpty(),
+                "servicemanager · expected a standalone ARM64 bootstrap linker")
+            report += "Bootstrap linker · ARM64 · staged and read back"
+        }
+        val libs = resolveLibraries(tree, base, MANAGER, program, bootstrap)
         layout("libbinder.so" in libs, "servicemanager · libbinder.so dependency unconfirmed")
+        if (bootstrap) {
+            writeBytes("/$BOOT_CONFIG_DIR/ld.config.txt", ManagerLinker.bootstrapConfig().toByteArray())
+            report += "Bootstrap Bionic · ${libs.intersect(ManagerLinker.bionicNames).sorted().joinToString()}"
+        }
         report += "servicemanager · ARM64 · ${libs.size} libraries checked"
         val contexts = "etc/selinux/plat_service_contexts"
         if (tree.find(base + contexts)?.regular == true)
@@ -260,6 +271,16 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         writeBytes("/proc/thread-self/attr/current", appContext)
         layout(output("/sys/fs/selinux").mkdirs() && output("/dev/kmsg").createNewFile(),
             "Cannot prepare private service files")
+        return linker
+    }
+
+    // A bootstrap executable must use the corresponding files from the
+    // verified system image. Never follow links to an APEX or the host.
+    private fun copyBootstrap(tree: ImageTree, base: String, path: String) {
+        val source = base + path.removePrefix("/system/")
+        val node = tree.find(source) ?: throw LayoutError("Missing guest file $path")
+        layout(!node.symlink, "Bootstrap symlink unsupported · $path")
+        copy(tree, source, path)
     }
 
     // The statsd executable and its init files have no role in the ART test.
@@ -275,7 +296,8 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         }
     }
 
-    private fun resolveLibraries(tree: ImageTree, base: String, programPath: String, launcher: TrialElf): Set<String> {
+    private fun resolveLibraries(tree: ImageTree, base: String, programPath: String, launcher: TrialElf,
+                                 bootstrap: Boolean = false): Set<String> {
         val pending = ArrayDeque<Pair<String, String>>()
         fun enqueue(parent: String, names: Collection<String>) {
             for (name in names) pending.addLast(parent to name)
@@ -287,14 +309,19 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             listOf("libnativehelper.so", "libnativeloader.so"))
         val seen = mutableSetOf<String>()
         var statsChecked = output(STATS_LIB64).isDirectory
+        val dirs = if (bootstrap) ManagerLinker.bootstrapDirs else ArtTrial.libraryDirs
         while (pending.isNotEmpty()) {
             val (parent, name) = pending.removeFirst()
             if (!seen.add(name)) continue
             layout(seen.size <= 128 && TrialElf.libraryName.matches(name), "Invalid $program dependency")
             val stats = name in ArtTrial.statsLibraries
-            val location = ArtTrial.libraryDirs.firstOrNull { output("$it/$name").isFile }
+            val location = dirs.firstOrNull { output("$it/$name").isFile }
             val system = "${base}lib64/$name"
             val path = when {
+                bootstrap && name in ManagerLinker.bionicNames ->
+                    "$BOOT_BIONIC/$name".also { copyBootstrap(tree, base, it) }
+                bootstrap && location != "/system/lib64" && tree.find(system)?.regular == true ->
+                    "/system/lib64/$name".also { copy(tree, system, it) }
                 location != null -> "$location/$name"
                 tree.find(system)?.regular == true -> "/system/lib64/$name".also { copy(tree, system, it) }
                 stats -> {

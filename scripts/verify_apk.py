@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test20")
-    assert declares("OriginDroid Test 0.20") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test21")
+    assert declares("OriginDroid Test 0.21") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -48,6 +48,8 @@ with ZipFile(sys.argv[1]) as apk:
     assert not any(b"LOriginProbe;" in part for part in dex)
     for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
                    b"Run Binder test", b"/system/bin/servicemanager", b"/system/bin/origin-binder",
+                   b"/system/bin/bootstrap/linker64", b"/system/lib64/bootstrap",
+                   b"dir.manager = /system/bin", b":/linkerconfig:ro", b"PT_INTERP",
                    b"Guest diagnostics", b"No specific guest error captured", b"no main entry marker received",
                    b"/linkerconfig/ld.config.txt", b"namespace.default.visible = true",
                    b"namespace.com_android_art.link.default.shared_libs =", b"resolved without LD_LIBRARY_PATH",

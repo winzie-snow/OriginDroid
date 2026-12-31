@@ -43,10 +43,11 @@ class BinderTrialTest {
     @Test fun listingRequiresBothLibrariesInExpectedGuestDirectories() {
         val libc = "libc.so => $BIONIC/libc.so (0x1)\n"
         val libbinder = "libbinder.so => /system/lib64/libbinder.so (0x2)\n"
-        BinderTrial.checkListing(TrialResult(0, libc + libbinder))
+        BinderTrial.checkListing(TrialResult(0, libc + libbinder), ManagerLinker.APEX)
+        BinderTrial.checkListing(TrialResult(0, libc + libbinder), ManagerLinker.SYSTEM)
         for (text in listOf(libc, libbinder, libc + libbinder + libc,
             libc + libbinder.replace("system", "vendor"), libc.replace(BIONIC, "/lib") + libbinder)) {
-            assertThrows(LayoutError::class.java) { BinderTrial.checkListing(TrialResult(0, text)) }
+            assertThrows(LayoutError::class.java) { BinderTrial.checkListing(TrialResult(0, text), ManagerLinker.APEX) }
         }
     }
 
@@ -57,7 +58,8 @@ class BinderTrialTest {
         val lib = folder.newFolder()
         val trial = BinderTrial(guest, lib, work, mutableListOf()) {}
         for (step in BinderStep.values()) {
-            val builder = trial.command(step, session, if (step == BinderStep.CLIENT) nonce else "")
+            val link = if (step == BinderStep.LIST || step == BinderStep.SERVICE) ManagerLinker.APEX else null
+            val builder = trial.command(step, session, if (step == BinderStep.CLIENT) nonce else "", link)
             val args = builder.command()
             assertFalse(builder.environment().keys.any { it.startsWith("LD_") })
             if (step == BinderStep.DRIVER) {
@@ -79,7 +81,6 @@ class BinderTrialTest {
                 BinderStep.QUERY -> assertEquals(listOf(BINDER_PROBE, "manager"), cmd)
                 BinderStep.PEER -> assertEquals(listOf(BINDER_PROBE, "peer"), cmd)
                 BinderStep.CLIENT -> assertEquals(listOf(BINDER_PROBE, "client", nonce), cmd)
-                else -> fail()
             }
         }
         assertThrows(IllegalArgumentException::class.java) { trial.command(BinderStep.CLIENT, session, "short") }
@@ -114,7 +115,8 @@ class BinderTrialTest {
                             assertEquals("binderfs/binder", Files.readSymbolicLink(File(root, "dev/binder").toPath()).toString())
                             assertFalse(File(root, MANAGER).exists())
                             assertFalse(File(root, "system/lib64/libbinder.so").exists())
-                            stager.prepareManager(tree, context.toByteArray())
+                            assertEquals(ManagerLinker.SYSTEM, stager.prepareManager(tree, context.toByteArray()))
+                            assertFalse(File(root, BOOT_LINKER).exists())
                             for (file in listOf(MANAGER, BINDER_PROBE, "system/lib64/libbinder.so",
                                 "system/lib64/libsmdep.so", "system/etc/selinux/plat_service_contexts")) {
                                 val path = File(root, file).toPath()

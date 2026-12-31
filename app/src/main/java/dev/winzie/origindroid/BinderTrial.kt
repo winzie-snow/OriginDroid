@@ -72,12 +72,21 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                 client.text.trimEnd() == "OD20_REPLY ${nonce.reversed()}", "Binder · reply does not match this run")
         }
 
-        fun checkListing(result: TrialResult) {
+        fun checkListing(result: TrialResult, linker: ManagerLinker) {
             checked(BinderStep.LIST, result)
             val rows = result.text.lineSequence().map { it.trim().split(Regex("\\s+")).take(3) }.toList()
-            for ((name, dir) in listOf("libc.so" to BIONIC, "libbinder.so" to "/system/lib64")) {
-                layout(rows.filter { it.firstOrNull() == name } == listOf(listOf(name, "=>", "$dir/$name")),
-                    "servicemanager · guest $name resolution unconfirmed")
+            for (name in ManagerLinker.bionicNames + "libbinder.so") {
+                val dir = if (name == "libbinder.so") "/system/lib64" else linker.bionicDir
+                val matches = rows.filter { it.firstOrNull() == name }
+                if (matches.isEmpty() && name != "libc.so" && name != "libbinder.so") continue
+                if (matches != listOf(listOf(name, "=>", "$dir/$name"))) {
+                    val actual = when (matches.size) {
+                        0 -> "absent"
+                        1 -> ManagerLinker.describe(matches.single().getOrNull(2))
+                        else -> "multiple entries"
+                    }
+                    throw LayoutError("servicemanager · expected $dir/$name · found $actual")
+                }
             }
         }
 
@@ -97,8 +106,10 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         }
     }
 
-    internal fun command(step: BinderStep, dir: File, nonce: String = ""): ProcessBuilder {
+    internal fun command(step: BinderStep, dir: File, nonce: String = "",
+                         linker: ManagerLinker? = null): ProcessBuilder {
         require(if (step == BinderStep.CLIENT) challenge.matches(nonce) else nonce.isEmpty())
+        require((linker != null) == (step == BinderStep.LIST || step == BinderStep.SERVICE))
         if (step == BinderStep.DRIVER) {
             return ProcessBuilder(File(lib, "liborigin_engine.so").absolutePath, "--trial-binderd")
                 .directory(dir).apply { environment().clear() }
@@ -107,10 +118,12 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
             "--host-user", "-b", "/dev/urandom:/dev/urandom:ro")
         if (step != BinderStep.LIST)
             args += listOf("-b", File(dir, "binderfs").absolutePath + ":/dev/binderfs")
+        if (linker == ManagerLinker.BOOTSTRAP)
+            args += listOf("-b", File(guest.root, BOOT_CONFIG_DIR).absolutePath + ":/linkerconfig:ro")
         if (step == BinderStep.SERVICE) args += "--service-trial"
         args += "--"
         args += when (step) {
-            BinderStep.LIST -> listOf(LINKER, "--list", MANAGER)
+            BinderStep.LIST -> listOf(requireNotNull(linker).path, "--list", MANAGER)
             BinderStep.SERVICE -> listOf(MANAGER)
             BinderStep.PEER -> listOf(BINDER_PROBE, "peer")
             BinderStep.CLIENT -> listOf(BINDER_PROBE, "client", nonce)
@@ -149,12 +162,12 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
     private inner class Session(val dir: File, val log: TrialLog?) {
         val diagnostics = ArtDiagnostics()
         private val children = mutableListOf<Child>()
-        fun start(step: BinderStep, nonce: String = ""): Child {
+        fun start(step: BinderStep, nonce: String = "", linker: ManagerLinker? = null): Child {
             progress("Running ${step.label}…")
             val out = File(dir, "${step.name}.out")
             val err = File(dir, "${step.name}.err")
             val process = try {
-                command(step, dir, nonce).redirectOutput(out).redirectError(err).start()
+                command(step, dir, nonce, linker).redirectOutput(out).redirectError(err).start()
             } catch (_: IOException) { throw LayoutError("${step.label} · could not start") }
             try { process.outputStream.close() } catch (_: IOException) { /* Child exited. */ }
             return Child(step, process, out, err).also { children += it }
@@ -228,15 +241,16 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         report += "Private Binder · two guest processes · fresh reply verified · both exited 0"
     }
 
-    fun manager() {
+    fun manager(linker: ManagerLinker) {
         session("manager") {
-            start(BinderStep.LIST).use { listing ->
+            start(BinderStep.LIST, linker = linker).use { listing ->
                 waitFor("Checking servicemanager libraries") { !listing.process.isAlive }
-                checkListing(listing.result())
+                checkListing(listing.result(), linker)
             }
-            report += "servicemanager · guest libbinder.so and Bionic resolved"
+            report += "servicemanager · system libbinder.so and ${linker.bionicDir}/libc.so resolved"
             withDriver { driver ->
-                start(BinderStep.SERVICE).use { server ->
+                start(BinderStep.SERVICE, linker = linker).use { server ->
+                    report += "servicemanager · process launched · awaiting Binder reply"
                     start(BinderStep.QUERY).use { query ->
                         waitFor("Waiting for Android's service manager") {
                             driver.requireLive()

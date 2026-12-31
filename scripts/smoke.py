@@ -88,4 +88,21 @@ with tempfile.TemporaryDirectory() as directory:
         assert "/apex/sample/lib64/libc.so.6" in guest(ld, "--list", "/system/bin/sha256sum")
         assert guest("/system/bin/sha256sum", sample).split() == [hashlib.sha256(data).hexdigest(), sample]
         print("Linux x86_64 tawcroot loader, dependency and private file hash trial passed.")
+        # Check the service-only config bind with the same native loader. The
+        # real linker configuration is generated on-device, never executed here.
+        manager = fs / "manager-linkerconfig"
+        regular = fs / "linkerconfig"
+        for folder, text in ((regular, "ordinary"), (manager, "bootstrap")):
+            folder.mkdir()
+            (folder / "ld.config.txt").write_text(text)
+        path = "/linkerconfig/ld.config.txt"
+        normal = guest("/system/bin/sha256sum", path)
+        override = subprocess.check_output(
+            [loader, "-r", fs, "--host-user", "-b", str(manager) + ":/linkerconfig:ro",
+             "--", "/system/bin/sha256sum", path], cwd=fs, timeout=10, text=True,
+            env={"LD_LIBRARY_PATH": "/apex/sample/lib64:/system/lib64"})
+        assert normal.split() == [hashlib.sha256(b"ordinary").hexdigest(), path]
+        assert override.split() == [hashlib.sha256(b"bootstrap").hexdigest(), path]
+        assert normal == guest("/system/bin/sha256sum", path)
+        print("Service-only config bind passed. Other processes retain the original config.")
         smoke_binder(engine, loader, fs)

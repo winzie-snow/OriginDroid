@@ -70,6 +70,14 @@ record("art/bin/dalvikvm64",["libnativehelper.so","libc.so"],b"/system/bin/linke
 record("modules/system/bin/servicemanager",["libbinder.so","libc.so"],b"/system/bin/linker64")
 record("modules/system/lib64/libbinder.so",["libsmdep.so","libc.so"])
 record("modules/system/lib64/libsmdep.so",["libm.so"])
+(base/"boot-bin").mkdir()
+(base/"boot-lib").mkdir()
+record("boot-bin/linker64")
+record("boot-lib/libc.so",["libdl.so"])
+record("boot-lib/libm.so",["libc.so"])
+record("boot-lib/libdl.so")
+record("manager.elf",["libbinder.so","libc.so"],b"/system/bin/bootstrap/linker64")
+record("bad-linker.elf",["libc.so"],b"/system/bin/linker64")
 (base/"modules/system/etc/selinux").mkdir()
 (base/"modules/system/etc/selinux/plat_service_contexts").write_text("# fixture\n")
 record("probe.elf",["libc.so","libdl.so"],b"/system/bin/linker64")
@@ -140,6 +148,23 @@ mkfs.erofs -zlz4 "$dir/modules.erofs" "$dir/modules"
 mkfs.erofs -zlz4hc -C16384 "$dir/large.erofs" "$dir/modules"
 mkfs.erofs -Elegacy-compress -zlz4 "$dir/legacy.erofs" "$dir/modules"
 mke2fs -q -t ext4 -b 4096 -d "$dir/modules" -F "$dir/modules.ext4" 16384
+
+# Change only the service's ELF record and its boot-time runtime. Keep the
+# ordinary runtime APEX present to catch accidental fallback to its libc.
+boot="$dir/manager"
+cp -a "$dir/modules" "$boot"
+cp "$dir/manager.elf" "$boot/system/bin/servicemanager"
+cp -a "$dir/boot-bin" "$boot/system/bin/bootstrap"
+cp -a "$dir/boot-lib" "$boot/system/lib64/bootstrap"
+mkfs.erofs -zlz4 "$dir/manager.erofs" "$boot"
+mke2fs -q -t ext4 -b 4096 -d "$boot" -F "$dir/manager.ext4" 16384
+cp "$dir/bad-linker.elf" "$boot/system/bin/bootstrap/linker64"
+mkfs.erofs -zlz4 "$dir/manager-bad-linker.erofs" "$boot"
+cp "$dir/boot-bin/linker64" "$boot/system/bin/bootstrap/linker64"
+mv "$boot/system/lib64/bootstrap/libc.so" "$dir/unused-libc.so"
+mkfs.erofs -zlz4 "$dir/manager-missing-libc.erofs" "$boot"
+ln -s /apex/com.android.runtime/lib64/bionic/libc.so "$boot/system/lib64/bootstrap/libc.so"
+mkfs.erofs -zlz4 "$dir/manager-symlink.erofs" "$boot"
 
 # Keep the original fixtures intact. Use only generated test files.
 for variant in system alias missing ambiguous wrong-name symlink wrong-abi; do
