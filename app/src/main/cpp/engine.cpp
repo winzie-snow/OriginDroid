@@ -8,6 +8,9 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <poll.h>
+#include <cstring>
+#include <limits.h>
+#include <sys/prctl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -64,8 +67,26 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     setvbuf(stdout, nullptr, _IOLBF, 0);
     umask(022);
-    if (argc != 3 || getuid() != geteuid() || getuid() % 100000 < 10000)
+    if (getuid() != geteuid() || getuid() % 100000 < 10000)
         return failure("An ordinary Android app identity is required.");
+    // Separate diagnostic process, with a private working directory. exec
+    // preserves our PID and parent-death signal for reliable cleanup.
+    if (argc == 2 && !strcmp(argv[1], "--trial-binderd")) {
+        if (getuid() % 100000 > 19999) return failure("Expected the ordinary app identity.");
+        const pid_t parent = getppid();
+        if (parent <= 1 || prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) return 2;
+        char path[PATH_MAX];
+        const ssize_t n = readlink("/proc/self/exe", path, sizeof(path));
+        if (n <= 0 || n >= static_cast<ssize_t>(sizeof(path))) return 3;
+        std::string exe(path, n);
+        const auto slash = exe.rfind('/');
+        if (slash == std::string::npos) return 3;
+        exe = exe.substr(0, slash + 1) + "libbinderd.so";
+        umask(077);
+        execl(exe.c_str(), "libbinderd.so", "binderfs", static_cast<char*>(nullptr));
+        return 4;
+    }
+    if (argc != 3) return failure("Expected the Android 13 container paths.");
     InstanceConfig cfg;
     cfg.path = argv[1];
     cfg.id = "lineage13";

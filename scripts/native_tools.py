@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "src/main.c": "da6e0dde32c91432db8580b4f3d399179926a16b7440e7b0b5f05014443f7af4",
     "build.sh": "0bacb623330c26aad9f73cefe5eb2777709220a07fd27b5c3e2c97cc4e061caa",
     "src/binder.c": "dd022b3a357a88bb862a135e7fe915d2b0c002d47a58827830cd63c9b86e0079",
     "src/filter.c": "1fe56519dfd2fcb2445dc6cc0a0544897e4d13270387564167153ce4d7f93b7b",

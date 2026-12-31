@@ -71,3 +71,26 @@
 +				rv = origin_stat_error(dirfd, out, rv, 1);
 @@ -2075,0 +2083 @@
 +	if (rv < 0) rv = origin_stat_error(fd, out, rv, 0);
+@@ -2939,0 +2948,2 @@
++int origin_service_trial;
++
+@@ -2967,0 +2978,7 @@
++	/* The standalone service test has a private directory for the
++	 * status page already provided by proc_shadow.c. Describe just that
++	 * guest filesystem to libselinux. Preserve errors and all flags.
++	 * Never apply to a bind mount or change the host filesystem. */
++	if (origin_service_trial && t.fd == tawcroot_rootfs_fd && !t.ro &&
++	    t.path && tawc_streq(t.path, "sys/fs/selinux"))
++		local.f_type = 0xf97cff8cL; /* SELINUX_MAGIC */
+--- a/tawcroot/src/main.c
++++ b/tawcroot/src/main.c
+@@ -472,0 +473 @@
++	extern int origin_service_trial;
+@@ -488,0 +490,3 @@
++		} else if (tawc_streq(argv[i], "--service-trial")) {
++			origin_service_trial = 1;
++			i++;
+@@ -519,0 +524,3 @@
++	if (origin_service_trial && (!host_user || init || cmd_start + 1 != argc ||
++	    !tawc_streq(argv[cmd_start], "/system/bin/servicemanager")))
++		usage(2);

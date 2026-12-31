@@ -94,7 +94,7 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test19")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test20")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
@@ -138,7 +138,7 @@ private fun App(model: GuestModel) {
     }
 
     fun checkImages(document: Uri, inventory: Boolean = false, trial: TrialSource? = null,
-                    art: Boolean = false) {
+                    art: Boolean = false, binder: Boolean = false) {
         if (busy) return
         if (trial != null && (guest.active || guest.stage == Stage.IMPORTING)) return
         val original = firmware ?: return
@@ -158,17 +158,20 @@ private fun App(model: GuestModel) {
                             when {
                                 trial == null -> Inventory.inspect(input.channel, context.cacheDir, show)
                                 original.preview.trialSource != trial ||
-                                    context.packageName != "dev.winzie.origindroid.runtime.test19" ||
+                                    context.packageName != "dev.winzie.origindroid.runtime.test20" ||
                                     android.system.Os.getuid() != android.system.Os.geteuid() ||
                                     android.system.Os.getuid() % 100000 !in 10000..19999 ||
                                     !android.os.Process.is64Bit() || "arm64-v8a" !in Build.SUPPORTED_64_BIT_ABIS ->
                                     listOf("Stopped · this test requires the ordinary ARM64 app identity.")
                                 else -> {
-                                    val probe = if (art) context.assets.open("origin-probe.dex").use {
+                                    val probe = if (art || binder) context.assets.open("origin-probe.dex").use {
+                                        it.readBytes()
+                                    } else null
+                                    val client = if (binder) context.assets.open("origin-binder").use {
                                         it.readBytes()
                                     } else null
                                     Arm64Trial.run(input.channel, context.noBackupFilesDir, trial,
-                                        File(context.applicationInfo.nativeLibraryDir), show, probe)
+                                        File(context.applicationInfo.nativeLibraryDir), show, probe, client)
                                 }
                             }
                         }
@@ -270,9 +273,11 @@ private fun App(model: GuestModel) {
                                 } else if (selected != null) {
                                     firmware?.preview?.trialSource?.let { source ->
                                         val available = !guest.active && guest.stage != Stage.IMPORTING
-                                        Text("The ART test runs the ARM64 file check first. It then uses the ZIP’s Android Runtime to run a small Java program under this app’s permissions. No Android services start. Allow 11 GB free and keep the app open.")
+                                        Text("The Binder test runs the file and Java checks, then tests private messaging and starts the ZIP’s service manager briefly. No launcher starts. Allow 11 GB free and keep the app open.")
                                         if (!available) Text("Finish importing or stop Android 13 first.")
-                                        Button(onClick = { selected?.let { checkImages(it, trial = source, art = true) } },
+                                        Button(onClick = { selected?.let { checkImages(it, trial = source, binder = true) } },
+                                            enabled = !busy && available) { Text("Run Binder test") }
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source, art = true) } },
                                             enabled = !busy && available) { Text("Run ART test") }
                                         OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source) } },
                                             enabled = !busy && available) { Text("Run ARM64 test") }

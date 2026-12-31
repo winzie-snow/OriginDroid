@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from native_tools import stage
+from test_binder import smoke_binder
 
 source = Path(sys.argv[1] if len(sys.argv) > 1 else "third_party/wayondroid")
 display = source / "app/src/main/cpp/display"
@@ -35,6 +36,8 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run(flags + ["-ffreestanding", "-fno-strict-aliasing", "-Wframe-larger-than=1024",
                                 "-c", engine / f"src/{unit}.c", "-o", root / f"{unit}.o"], check=True)
     binary = root / "check-fd"
+    subprocess.run(flags + ["tests/binder_descriptor.c", "-o", binary], check=True)
+    subprocess.run([binary], check=True, timeout=10)
     subprocess.run(flags + ["tests/guest_fd.c", engine / "src/strings.c", engine / "src/dirent_filter.c",
                             "-o", binary], check=True)
     subprocess.run([binary, root], check=True, timeout=20)
@@ -85,3 +88,4 @@ with tempfile.TemporaryDirectory() as directory:
         assert "/apex/sample/lib64/libc.so.6" in guest(ld, "--list", "/system/bin/sha256sum")
         assert guest("/system/bin/sha256sum", sample).split() == [hashlib.sha256(data).hexdigest(), sample]
         print("Linux x86_64 tawcroot loader, dependency and private file hash trial passed.")
+        smoke_binder(engine, loader, fs)

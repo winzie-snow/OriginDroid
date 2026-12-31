@@ -4,16 +4,18 @@ OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo Origin
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
-## Test Android 15 Java execution in OriginDroid Test 0.19
+## Test private Binder in OriginDroid Test 0.20
 
-On the Meizu, 0.18 found the runtime libc.so and printed the ARM64 ART version. Java then stopped before main because ART could not get the system namespace. Version 0.19 prepares a private linker configuration from the guest library paths and tests it without the previous search-path override. The phone test is pending. Only Android 13 has reached a usable launcher.
+The 0.19 standalone Java test passed on the phone with the repaired image. The next check tests communication between processes and asks the Android 15 service manager to identify itself. Only Android 13 has reached a usable launcher.
 
-1. Install **OriginDroid Test 0.19** alongside 0.5. Allow 11 GB free. Keep the working container. There is no .vrom import, network permission or new firmware download for this test.
-2. In **Firmware → Choose firmware file**, select the repaired **OriginDroid-PD2309-…zip** in **Downloads/OriginDroid**. Choosing a file only previews it.
-3. Tap **Run ART test** once and keep the app open. The test first repeats the ARM64 file check. Next it tries to load the ZIP's Android Runtime and run a small, app-supplied Java program under the app's permissions. It starts no Android services or launcher. The ZIP stays unchanged.
-4. Tap **Copy preview**, review and share the text, from **Boot class path** through the final result, including any **Guest diagnostics**. Remove any private details first. An ART pass requires a fresh thread result, an executable libart mapping and a clean exit.
+1. Install **OriginDroid Test 0.20** alongside earlier builds. Leave 11 GB free and keep the working 0.5 container. No uninstall, .vrom import, network access or new firmware download is needed.
+2. In **Firmware → Choose firmware file**, select the repaired **OriginDroid-PD2309-…zip** in **Downloads/OriginDroid**. Selecting it only previews the file.
+3. Tap **Run Binder test** once and keep the app open. It repeats the ARM64 and Java checks, exchanges a fresh message between two test programs, then starts the ZIP’s service manager briefly on a separate private Binder driver. The ZIP stays unchanged.
+4. Tap **Copy preview**. Review the text before sharing. Send the lines from **Preparing private Binder** through the end, or the first earlier failure and any **Guest diagnostics**.
 
-**Run ARM64 test** still runs just the file check. **Check Android runtime** is an offline inventory. For generic Android 15, both execution tests also accept the original ARM64 AOSP ZIP ending in **61d23231.zip** from [Google's Android 15 QPR2 list](https://developer.android.com/topic/generic-system-image/releases). Use a lawfully obtained copy under its terms. The app checks the complete archive before preparing system.img. Raw images support inspection only. See [scope and limits](HANDOFF.md#019--export-guest-linker-namespaces).
+A successful reply establishes that the guest service manager answered. Registration, other Android services, graphics and a usable launcher still need separate tests. **Run ARM64 test** and **Run ART test** remain available independently. **Check Android runtime** only inventories files.
+
+All three execution tests also accept the original ARM64 AOSP ZIP ending in **61d23231.zip** from [Google's Android 15 QPR2 list](https://developer.android.com/topic/generic-system-image/releases). Use a lawfully obtained copy under its terms. The app checks the complete archive before preparing system.img. Raw images support inspection only. See [scope and limits](HANDOFF.md#020--private-binder-and-servicemanager).
 
 ## X100 ZIP repair in OriginDroid Test 0.12
 
@@ -28,7 +30,7 @@ The repair build excludes the guest engine. The ordinary guest build has no inte
 
 ## Try it on the phone
 
-1. Keep the original .vrom and any reports outside app storage. The 0.19 debug build installs as **OriginDroid Test 0.19** alongside earlier builds. Keep 0.5 for the existing guest. For the X100 inventory, skip the container steps. A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
+1. Keep the original .vrom and any reports outside app storage. The 0.20 debug build installs as **OriginDroid Test 0.20** alongside earlier builds. Keep 0.5 for the existing guest. For the X100 inventory, skip the container steps. A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
 2. Open **OriginDroid → Containers → Import .vrom → Choose .vrom**. Pick your trusted `Waydroid-13-arm64-only.vrom` from Downloads. Import creates one private container and leaves the original alone. Allow roughly 12 GB free for import, extraction and guest data.
 3. Tap **Start** and stay in the app. Initial extraction and compilation can take several minutes. The guest init timeout is 15 minutes after preparation. The animation and the Android completion signal are separate from a usable home screen.
 4. If Zygote aborts, wait about 10 seconds for the extra sample. Tap **Share logs**, review the text, then tap **Share logs** to choose a destination. The latest report is available from Containers after the guest stops. Share it before the next Start replaces it.
@@ -36,7 +38,7 @@ The repair build excludes the guest engine. The ordinary guest build has no inte
 
 The guest shares the app's permissions. Use a trusted, non-sensitive test image. Checksums from the archive detect accidental corruption. They do not authenticate its publisher. The log filter is best effort. Review reports privately before sharing. No automatic uploads or network permission are needed.
 
-The 0.5 runtime uses `dev.winzie.origindroid.runtime`. The 0.19 test APK uses `dev.winzie.origindroid.runtime.test19` with separate storage. Each is self-contained. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
+The 0.5 runtime uses `dev.winzie.origindroid.runtime`. The 0.20 test APK uses `dev.winzie.origindroid.runtime.test20` with separate storage. Each is self-contained. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
 
 ## Supported input
 
@@ -44,7 +46,7 @@ A no-ramdisk Waydroid ZIP with exactly `manifest.json`, raw ext `system.img` and
 
 ## Other offline OTA checks
 
-Open **OriginDroid Test 0.19 → Firmware → Choose firmware file** on the original local ZIP or payload.bin. **Copy preview** copies the displayed details without the file or its location. Review before sharing. No guest import or Start is needed. Keep the working Android 13 install. Uninstalling to change signing keys erases its private container.
+Open **OriginDroid Test 0.20 → Firmware → Choose firmware file** on the original local ZIP or payload.bin. **Copy preview** copies the displayed details without the file or its location. Review before sharing. No guest import or Start is needed. Keep the working Android 13 install. Uninstalling to change signing keys erases its private container.
 
 **X100 test.** Look under **vendor** for **Vendor check** at block 196608. The preview compares two complete reads of the operation with its declared hash. If both match it tries decoding in isolation. This diagnostic is for the original damaged file. Skip it for the repaired copy.
 
@@ -69,6 +71,6 @@ python3 scripts/verify_repair.py app/build/outputs/apk/repair/app-repair.apk
 
 To include the independently formatted filesystem and nested APEX fixtures on Linux, install erofs-utils with LZ4 support and e2fsprogs, set `export ORIGIN_FS_FIXTURES="$(mktemp -d)"` and run `bash scripts/test-filesystems.sh "$ORIGIN_FS_FIXTURES"` before Gradle. CI generates them in temporary storage.
 
-The build applies the OriginDroid descriptor patch to a temporary copy of the pinned sources. The ordinary suite uses generated data and temporary Linux descriptors. On x86-64 Linux the host test also runs the pinned loader with the host dynamic linker, libc and sha256sum inside a disposable tree. The --fixture-copy switch for restricted developer hosts skips the native trial and uses a fixture for trace copying. The [separate full-size check](.github/workflows/check-import.yml) temporarily reconstructs the PR #2 Android 13 package on a clean runner, runs the Kotlin import on the JVM and discards the images. No CI job claims a phone boot. `OriginDroid.py` remains an optional developer tool for offline OTA header inspection.
+The build applies the OriginDroid descriptor patch to a temporary copy of the pinned sources. The ordinary suite uses generated data and temporary Linux descriptors. On x86-64 Linux the host test also runs the pinned loader with the host dynamic linker, libc and sha256sum inside a disposable tree. It also tests a fresh two-process message with the private Binder driver, rejects a missing socket and checks a driver with no manager. The --fixture-copy switch for restricted developer hosts skips the native trial and uses a fixture for trace copying. The [separate full-size check](.github/workflows/check-import.yml) temporarily reconstructs the PR #2 Android 13 package on a clean runner, runs the Kotlin import on the JVM and discards the images. No CI job claims a phone boot. `OriginDroid.py` remains an optional developer tool for offline OTA header inspection.
 
 See [HANDOFF.md](HANDOFF.md) for project status and [NOTICE.md](NOTICE.md) for attribution. OriginDroid is distributed under the [GNU GPL version 3](LICENSE). Do not commit guest images, firmware, private logs or keys.

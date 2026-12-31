@@ -202,16 +202,17 @@ internal object Arm64Trial {
     @Synchronized
     internal fun <T> inWorkspace(base: File, block: (File) -> T): T {
         // Keep the private log socket within sockaddr_un.sun_path on Android.
-        val work = File(base, "od19")
+        val work = File(base, "od20")
         clear(work)
         layout(work.mkdir(), "Cannot create private trial space")
         return try { block(work) } finally { clear(work) }
     }
 
     fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
-            progress: (String) -> Unit, probe: ByteArray? = null): List<String> {
-        val kind = if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.19 · Android 15 ARM64 $kind test")
+            progress: (String) -> Unit, probe: ByteArray? = null, binder: ByteArray? = null): List<String> {
+        require(binder == null || probe != null)
+        val kind = if (binder != null) "Binder" else if (probe == null) "file" else "ART"
+        val report = mutableListOf("OriginDroid 0.20 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -222,8 +223,17 @@ internal object Arm64Trial {
                     assess(guest, report) { step -> invoke(work, command(tool, guest, step), step.label, progress) }
                     if (probe != null) {
                         report += "Preparing standalone ART"
-                        stager.prepareArt(tree, probe)
+                        stager.prepareArt(tree, probe, binder != null)
                         runArt(tool, guest, work, report, progress)
+                        if (binder != null) {
+                            report += "Preparing private Binder"
+                            stager.prepareBinder(tree, binder)
+                            val trial = BinderTrial(guest, libDir, work, report, progress)
+                            trial.exchange()
+                            report += "Preparing guest servicemanager"
+                            stager.prepareManager(tree, BinderTrial.currentContext())
+                            trial.manager()
+                        }
                     }
                 }
             }
@@ -241,6 +251,7 @@ internal object Arm64Trial {
         } catch (_: RuntimeException) {
             report += "Stopped · unsupported image or process setup"
         }
-        return report + "No init, Android services or launcher started. This test cannot confirm a boot."
+        return report + if (binder != null) "Standalone service test only. No init, Zygote, system_server or launcher."
+        else "No init, Android services or launcher started. This test cannot confirm a boot."
     }
 }

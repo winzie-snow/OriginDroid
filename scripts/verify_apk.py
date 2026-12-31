@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test19")
-    assert declares("OriginDroid Test 0.19") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test20")
+    assert declares("OriginDroid Test 0.20") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -33,13 +33,21 @@ with ZipFile(sys.argv[1]) as apk:
         assert b"Java_dev_winzie_origindroid_NativeScreen_" + method in display
     engine = apk.read("lib/arm64-v8a/liborigin_engine.so")
     loader = apk.read("lib/arm64-v8a/libtawcroot.so")
-    assert b"--host-user" in loader
+    assert b"--host-user" in loader and b"--service-trial" in loader
+    assert b"--trial-binderd" in engine
+    assert not any(p.endswith("/servicemanager") for p in entries)
+    binder = apk.read("assets/origin-binder")
+    assert 128 <= len(binder) <= 1048576 and binder[:6] == b"\x7fELF\x02\x01"
+    assert binder[16:20] == b"\x03\x00\xb7\x00" and int.from_bytes(binder[24:32], 'little') > 0
+    assert all(s in binder for s in (b"/system/bin/linker64", b"libc.so", b"OD20_REPLY",
+                                     b"OD20_INTERFACE android.os.IServiceManager"))
     probe = apk.read("assets/origin-probe.dex")
     assert 112 <= len(probe) <= 65536 and probe.startswith(b"dex\n")
     assert all(s in probe for s in (b"LOriginProbe;", b"OD16_ENTER", b"OD16_OK", b"java.vm.name", b"os.arch"))
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
     assert not any(b"LOriginProbe;" in part for part in dex)
     for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
+                   b"Run Binder test", b"/system/bin/servicemanager", b"/system/bin/origin-binder",
                    b"Guest diagnostics", b"No specific guest error captured", b"no main entry marker received",
                    b"/linkerconfig/ld.config.txt", b"namespace.default.visible = true",
                    b"namespace.com_android_art.link.default.shared_libs =", b"resolved without LD_LIBRARY_PATH",

@@ -59,7 +59,7 @@ internal class ArtDiagnostics {
         fun collect(source: String, value: String) {
             for (raw in value.lineSequence().take(128)) {
                 val line = raw.trim().take(4096)
-                if (line.isBlank() || "OD16_" in line) continue
+                if (line.isBlank() || "OD16_" in line || "OD20_" in line) continue
                 if (frameLine.containsMatchIn(line)) {
                     // An incidental JNI_CreateJavaVM in a backtrace is not
                     // evidence of a JNI violation. Keep only ART call names.
@@ -119,10 +119,11 @@ internal class ArtDiagnostics {
         val privateData = Regex("""(?i)(?:\b[a-z][a-z0-9+.-]{0,18}://|/(?:data/(?!local/tmp/origin-probe\.dex\b|dalvik-cache/|misc/apexdata/com\.android\.art/)|sdcard/|mnt/|storage/|home/|private/|proc/(?:\d+/)?(?:cmdline|environ))|\b(?:password|passwd|cookie|token|access_token|authorization|bearer|api[_-]?key|secret|serial)\b|[\w.-]+\.(?:zip|vrom)\b).*""")
         val ids = Regex("""(?i)\b(?:0x[0-9a-f]+|[0-9a-f]{8,}|[a-z0-9_-]{40,})\b|(?:[0-9a-f]{0,4}:){3,}[0-9a-f:]*""")
         val spaces = Regex("""\s+""")
+        val securityContext = Regex("""\bu:[a-zA-Z_][\w.-]*:[^\s]+""")
 
         fun sanitize(value: String): String {
             val printable = value.map { if (it in ' '..'~') it else ' ' }.joinToString("")
-            val masked = privateData.replace(printable, "[private]")
+            val masked = privateData.replace(securityContext.replace(printable, "[context]"), "[private]")
             val line = ids.replace(redact(masked), "[id]").replace(spaces, " ").trim()
             return if (line.length <= 340) line else line.take(252) + " … " + line.takeLast(80)
         }

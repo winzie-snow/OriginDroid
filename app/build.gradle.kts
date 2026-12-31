@@ -15,15 +15,15 @@ android {
         manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.19-native"
+        versionCode = 20
+        versionName = "0.20-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // Temporary independent test install. CI uses disposable debug keys.
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".test19"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.19"
+        applicationIdSuffix = ".test20"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.20"
     }
     // The optional download build cannot launch guests or package their tools.
     buildTypes.create("repair") {
@@ -81,12 +81,13 @@ val sdkDir = androidComponents.sdkComponents.sdkDirectory
 val probeAssets = layout.buildDirectory.dir("probe-assets")
 val buildArtProbe = tasks.register<Exec>("buildArtProbe") {
     workingDir(rootProject.projectDir)
-    inputs.files(rootProject.file("guest-probe/OriginProbe.java"),
+    inputs.files(rootProject.file("guest-probe/OriginProbe.java"), rootProject.file("guest-probe/binder_probe.c"),
         rootProject.file("scripts/build-art-probe.sh"))
     outputs.file(probeAssets.map { it.file("origin-probe.dex") })
+    outputs.file(probeAssets.map { it.file("origin-binder") })
     doFirst {
         commandLine("bash", "scripts/build-art-probe.sh", sdkDir.get().asFile.absolutePath,
-            probeAssets.get().asFile.absolutePath)
+            probeAssets.get().asFile.absolutePath, ndkDir.get().asFile.absolutePath)
     }
 }
 tasks.named("preBuild") { dependsOn(stageEngine, buildArtProbe) }

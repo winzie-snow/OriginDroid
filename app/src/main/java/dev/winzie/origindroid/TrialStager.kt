@@ -4,6 +4,8 @@ package dev.winzie.origindroid
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -177,7 +179,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
 
     // Read the verified ART payload a second time only on explicit request,
     // after the file test. No arbitrary extraction or symlink traversal.
-    fun prepareArt(tree: ImageTree, probe: ByteArray) {
+    fun prepareArt(tree: ImageTree, probe: ByteArray, binder: Boolean = false) {
         layout(probe.size in 112..65536 && dexHeader(probe), "Invalid packaged test DEX")
         val base = if (tree.find("system")?.directory == true) "system/" else ""
         for (key in listOf("com.android.art", "com.android.i18n", "com.android.conscrypt", "com.android.tzdata")) {
@@ -211,11 +213,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         val launcher = TrialElf.read(output(DALVIK))
         layout(launcher.entry && launcher.interpreter in setOf(INTERP, LINKER),
             "dalvikvm64 needs an unsupported ELF interpreter")
-        val checked = resolveArtLibraries(tree, base, launcher)
+        val checked = resolveLibraries(tree, base, DALVIK, launcher)
         // libnativeloader preloads every public library listed here. This
         // isolated test advertises only its three verified Bionic libraries.
         writeBytes("/system/etc/public.libraries.txt", "libc.so\nlibm.so\nlibdl.so\n".toByteArray())
-        writeBytes(ART_CONFIG, ArtTrial.linkerConfig().toByteArray())
+        writeBytes(ART_CONFIG, ArtTrial.linkerConfig(binder).toByteArray())
         report += "Linker config · default and com_android_art · staged and read back"
         writeBytes(PROBE_PATH, probe)
         for (path in listOf("/data/dalvik-cache/arm64", "/data/misc/apexdata/com.android.art/dalvik-cache/arm64",
@@ -223,7 +225,41 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             val dst = output(path)
             layout(dst.isDirectory || dst.mkdirs(), "Cannot create private ART directory")
         }
-        report += "dalvikvm64 · ARM64 · $checked libraries checked · read-only test DEX"
+        report += "dalvikvm64 · ARM64 · ${checked.size} libraries checked · read-only test DEX"
+    }
+
+    fun prepareBinder(tree: ImageTree, binary: ByteArray) {
+        layout(binary.size in 128..1048576, "Unexpected Binder probe size")
+        writeBytes(BINDER_PROBE, binary)
+        val elf = TrialElf.read(output(BINDER_PROBE))
+        layout(elf.entry && elf.interpreter == INTERP && "libc.so" in elf.needed &&
+            elf.needed.all { it in setOf("libc.so", "libdl.so", "libm.so") },
+            "Expected an ARM64 Binder probe using only Bionic")
+        val base = if (tree.find("system")?.directory == true) "system/" else ""
+        resolveLibraries(tree, base, BINDER_PROBE, elf)
+        layout(output("/dev/binderfs").mkdir(), "Cannot prepare private Binder directory")
+        // Constant guest-relative alias. Never follow a link from an image.
+        Files.createSymbolicLink(output("/dev/binder").toPath(), Paths.get("binderfs/binder"))
+    }
+
+    fun prepareManager(tree: ImageTree, appContext: ByteArray) {
+        val base = if (tree.find("system")?.directory == true) "system/" else ""
+        copy(tree, base + "bin/servicemanager", MANAGER)
+        val program = TrialElf.read(output(MANAGER))
+        layout(program.entry && program.interpreter in setOf(INTERP, LINKER),
+            "Unsupported servicemanager interpreter")
+        val libs = resolveLibraries(tree, base, MANAGER, program)
+        layout("libbinder.so" in libs, "servicemanager · libbinder.so dependency unconfirmed")
+        report += "servicemanager · ARM64 · ${libs.size} libraries checked"
+        val contexts = "etc/selinux/plat_service_contexts"
+        if (tree.find(base + contexts)?.regular == true)
+            copy(tree, base + contexts, "/system/$contexts")
+        // getcon() reads the app's actual label. Do not synthesize a system
+        // identity, bind a host proc tree or include any label in a report.
+        layout(appContext.size in 1..4096, "App security context unavailable")
+        writeBytes("/proc/thread-self/attr/current", appContext)
+        layout(output("/sys/fs/selinux").mkdirs() && output("/dev/kmsg").createNewFile(),
+            "Cannot prepare private service files")
     }
 
     // The statsd executable and its init files have no role in the ART test.
@@ -239,21 +275,22 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         }
     }
 
-    private fun resolveArtLibraries(tree: ImageTree, base: String, launcher: TrialElf): Int {
+    private fun resolveLibraries(tree: ImageTree, base: String, programPath: String, launcher: TrialElf): Set<String> {
         val pending = ArrayDeque<Pair<String, String>>()
         fun enqueue(parent: String, names: Collection<String>) {
             for (name in names) pending.addLast(parent to name)
         }
-        enqueue("dalvikvm64", launcher.needed)
+        val program = programPath.substringAfterLast('/')
+        enqueue(program, launcher.needed)
         // Dynamic entry points are explicit roots, not presumed DT_NEEDED edges.
-        enqueue("ART setup", listOf("libart.so", "libartpalette-system.so") + ArtTrial.coreJni +
+        if (programPath == DALVIK) enqueue("ART setup", listOf("libart.so", "libartpalette-system.so") + ArtTrial.coreJni +
             listOf("libnativehelper.so", "libnativeloader.so"))
         val seen = mutableSetOf<String>()
-        var statsChecked = false
+        var statsChecked = output(STATS_LIB64).isDirectory
         while (pending.isNotEmpty()) {
             val (parent, name) = pending.removeFirst()
             if (!seen.add(name)) continue
-            layout(seen.size <= 128 && TrialElf.libraryName.matches(name), "Invalid ART dependency")
+            layout(seen.size <= 128 && TrialElf.libraryName.matches(name), "Invalid $program dependency")
             val stats = name in ArtTrial.statsLibraries
             val location = ArtTrial.libraryDirs.firstOrNull { output("$it/$name").isFile }
             val system = "${base}lib64/$name"
@@ -281,8 +318,8 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             if (stats) report += "$parent → $path · ARM64 ELF"
             enqueue(name, elf.needed)
         }
-        layout("libc.so" in seen, "No Bionic dependency for ART")
-        return seen.size
+        layout("libc.so" in seen, "No Bionic dependency for $program")
+        return seen
     }
 
     private fun dexHeader(bytes: ByteArray): Boolean =

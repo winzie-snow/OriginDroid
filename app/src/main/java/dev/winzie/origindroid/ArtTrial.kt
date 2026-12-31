@@ -31,8 +31,9 @@ internal object ArtTrial {
     // those requests back to the same guest objects, with no second Bionic.
     // The dir rules match the executable, not library search locations.
     // Bionic can keep /proc/self/exe when realpath fails in the trial root.
-    fun linkerConfig(): String = buildString {
+    fun linkerConfig(binder: Boolean = false): String = buildString {
         appendLine("dir.art = ${DALVIK.substringBeforeLast('/')}")
+        if (binder) appendLine("dir.art = /system/bin")
         appendLine("dir.art = /proc/self")
         appendLine("[art]")
         appendLine("additional.namespaces = com_android_art")
