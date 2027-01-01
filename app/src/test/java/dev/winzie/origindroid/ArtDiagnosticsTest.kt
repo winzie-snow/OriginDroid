@@ -136,6 +136,26 @@ class ArtDiagnosticsTest {
         assertTrue(lines.size <= 12)
     }
 
+    @Test fun zygoteAnnouncementIsOptionalExactAndSeparateFromFailures() {
+        fun packet(tag: String, suffix: String = "") = ByteArray(11) + 4.toByte() +
+            "$tag\u0000Accepting command socket connections$suffix\u0000".toByteArray()
+        val logs = ArtDiagnostics(zygote = true)
+        for (wrong in listOf(packet("Other"), packet("Zygote", " extra"))) logs.packet(wrong, wrong.size)
+        assertFalse(logs.sawZygoteAnnouncement)
+        val info = packet("Zygote")
+        val normal = ArtDiagnostics()
+        normal.packet(info, info.size)
+        assertFalse(normal.sawZygoteAnnouncement)
+        logs.packet(info, info.size)
+        assertTrue(logs.sawZygoteAnnouncement)
+        repeat(70) { logs.send("other error: $it", 6) }
+        logs.send("Failed to unshare() /data/user/PRIVATE", 6)
+        logs.stderr("error: OD31_REAPED")
+        val details = logs.failure(true)
+        assertTrue(details.any { "Failed to unshare" in it })
+        assertFalse(details.any { "PRIVATE" in it || "OD31_" in it || "Accepting command" in it })
+    }
+
     @Test fun boundedBurstsReserveFatalAndStderrWithoutCrossStepState() {
         val logs = ArtDiagnostics()
         repeat(150) { logs.send("warning $it · could not open boot image", 5) }

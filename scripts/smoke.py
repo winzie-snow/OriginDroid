@@ -8,6 +8,7 @@ import sys
 import tempfile
 from native_tools import stage
 from test_binder import smoke_binder, smoke_graphics
+from test_zygote import build_zygote, smoke_zygote
 from test_registry import build_policy, build_receiver, check_messages, smoke_registry
 
 source = Path(sys.argv[1] if len(sys.argv) > 1 else "third_party/wayondroid")
@@ -33,6 +34,7 @@ with tempfile.TemporaryDirectory() as directory:
     if "--fixture-copy" in sys.argv:
         build_receiver(root)  # Restricted runners can compile but cannot bind sockets.
         build_policy(root)
+        build_zygote(root)
     else:
         check_messages(root)
     engine = root / "tawcroot"
@@ -128,3 +130,4 @@ with tempfile.TemporaryDirectory() as directory:
         print("Single-file guest cmdline bind exposes only the fixed argv[0].")
         smoke_binder(engine, loader, fs)
         smoke_registry(loader, fs)
+        smoke_zygote(loader, fs)

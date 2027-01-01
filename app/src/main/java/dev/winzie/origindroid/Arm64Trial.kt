@@ -234,11 +234,18 @@ internal object Arm64Trial {
 
     fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
             progress: (String) -> Unit, probe: ByteArray? = null, binder: ByteArray? = null,
-            framework: Boolean = false): List<String> {
+            framework: Boolean = false, zygote: ByteArray? = null): List<String> {
         require(binder == null || probe != null)
         require(!framework || binder != null)
-        val kind = if (framework) "framework" else if (binder != null) "Binder" else if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.30 · Android 15 ARM64 $kind test")
+        require(zygote == null || framework)
+        val kind = when {
+            zygote != null -> "Zygote listener"
+            framework -> "framework"
+            binder != null -> "Binder"
+            probe != null -> "ART"
+            else -> "file"
+        }
+        val report = mutableListOf("OriginDroid 0.31 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -279,8 +286,11 @@ internal object Arm64Trial {
                                 bootJars
                             } else emptyList()
                             val targets = if (framework) stager.prepareFrameworkLookups() else emptyList()
+                            val prepareZygote: (() -> Unit)? = zygote?.let { binary ->
+                                { stager.prepareZygote(tree, binary) }
+                            }
                             trial.manager(linker, { pid, message -> stager.publishReady(pid, message, framework) },
-                                jars, targets) { stager.prepareRegistryClient(tree) }
+                                jars, targets, prepareZygote) { stager.prepareRegistryClient(tree) }
                         }
                     }
                 }
@@ -299,7 +309,8 @@ internal object Arm64Trial {
         } catch (_: RuntimeException) {
             report += "Stopped · unsupported image or process setup"
         }
-        return report + if (framework) "Framework tool test only. No init, Zygote, system_server or launcher."
+        return report + if (zygote != null) "Zygote listener test only. No Android init, system_server, app launch or launcher."
+        else if (framework) "Framework tool test only. No init, Zygote, system_server or launcher."
         else if (binder != null) "Standalone service test only. No init, Zygote, system_server or launcher."
         else "No init, Android services or launcher started. This test cannot confirm a boot."
     }

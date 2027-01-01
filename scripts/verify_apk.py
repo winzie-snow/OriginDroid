@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test30")
-    assert declares("OriginDroid Test 0.30") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test31")
+    assert declares("OriginDroid Test 0.31") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -55,6 +55,15 @@ with ZipFile(sys.argv[1]) as apk:
     assert binder[16:20] == b"\x03\x00\xb7\x00" and int.from_bytes(binder[24:32], 'little') > 0
     assert all(s in binder for s in (b"/system/bin/linker64", b"libc.so", b"OD20_REPLY",
                                      b"OD20_INTERFACE android.os.IServiceManager"))
+    supervisor = apk.read("assets/origin-zygote")
+    assert 128 <= len(supervisor) <= 1048576 and supervisor[:6] == b"\x7fELF\x02\x01"
+    assert supervisor[16:20] == b"\x03\x00\xb7\x00" and int.from_bytes(supervisor[24:32], "little") > 0
+    assert all(s in supervisor for s in (b"/system/bin/linker64", b"libc.so", b"/system/bin/app_process64",
+        b"-Xzygote", b"--zygote", b"--socket-name=zygote", b"--enable-lazy-preload", b"ANDROID_SOCKET_zygote",
+        b"ANDROID_SOCKET_usap_pool_primary", b"getsockopt", b"waitpid", b"OD31_BOUND", b"OD31_PRIMARY",
+        b"OD31_POOL", b"OD31_STABLE", b"OD31_REAPED"))
+    assert not any(s in supervisor for s in (b"--start-system-server", b"/system/bin/init", b"/system/bin/sh",
+                                             b"\x00listen\x00", b"\x00connect\x00", b"\x00accept\x00"))
     probe = apk.read("assets/origin-probe.dex")
     assert 112 <= len(probe) <= 65536 and probe.startswith(b"dex\n")
     assert all(s in probe for s in (b"LOriginProbe;", b"OD16_ENTER", b"OD16_OK", b"java.vm.name", b"os.arch"))
@@ -70,6 +79,8 @@ with ZipFile(sys.argv[1]) as apk:
     for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
                    b"Run Binder test", b"/system/bin/servicemanager", b"/system/bin/origin-binder",
                    b"Run framework test", b"/system/bin/app_process64", b"Framework test passed",
+                   b"Run Zygote test", b"/system/bin/origin-zygote", b"Zygote listener test passed",
+                   b"OD31_BOUND", b"OD31_CHILD", b"OD31_PRIMARY", b"OD31_POOL", b"OD31_STABLE", b"OD31_REAPED",
                    b"check-graphics", b"OD28_GRAPHICS", b"OD24_MAPPINGS", b"OD24_TRACE",
                    b"check-connectivity", b"OD30_CONNECTIVITY", b"Connectivity lookup", b"com_android_tethering",
                    b"/apex/com.android.tethering/lib64", b"libframework-connectivity-tiramisu-jni.so",

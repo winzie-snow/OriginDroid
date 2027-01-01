@@ -6,7 +6,9 @@ package dev.winzie.origindroid
  * bounded number of logdw payloads in the receive loop, and do the slower
  * filtering after the child exits. Keep separate slots for actual fatals.
  */
-internal class ArtDiagnostics {
+internal class ArtDiagnostics(private val zygote: Boolean = false) {
+    var sawZygoteAnnouncement = false
+        private set
     private val records = mutableListOf<Pair<Int, ByteArray>>()
     private val received = IntArray(8)
     private var clipped = false
@@ -22,6 +24,10 @@ internal class ArtDiagnostics {
         if (count !in 14..minOf(data.size, 5120)) return
         val id = data[0].toInt()
         val priority = data[11].toInt()
+        // One optional platform announcement, never evidence of a listen.
+        // Retain no log tag, text or identifiers from informational packets.
+        if (zygote && priority == 4 && (id == 0 || id == 3) && count == 12 + announcement.size &&
+            announcement.indices.all { data[12 + it] == announcement[it] }) sawZygoteAnnouncement = true
         if ((id != 0 && id != 3 && id != 4) || priority !in 5..7) return
         var end = 12
         while (end < count && data[end] != 0.toByte()) end++
@@ -47,7 +53,7 @@ internal class ArtDiagnostics {
             // later JNI load fails. Bound both further scans and retention.
             if (priority != 6 || received[priority] > 544 || lateLinkerErrors >= 4) return
             val message = String(data, end + 1, minOf(count - end - 1, 1024), Charsets.UTF_8)
-            if (!linkerFailure.containsMatchIn(message)) return
+            if (!linkerFailure.containsMatchIn(message) && !(zygote && zygoteFailure.containsMatchIn(message))) return
             lateLinkerErrors++
         }
         records += priority to data.copyOfRange(end + 1, count)
@@ -63,13 +69,14 @@ internal class ArtDiagnostics {
         var firstError: String? = null
         var firstAbort: String? = null
         var firstLinker: String? = null
+        var firstZygote: String? = null
         var firstStderr: String? = null
         fun collect(source: String, value: String) {
             for (raw in value.lineSequence().take(128)) {
                 val line = raw.trim().take(4096)
                 if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line ||
                     "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line ||
-                    "OD30_" in line) continue
+                    "OD30_" in line || "OD31_" in line) continue
                 if (frameLine.containsMatchIn(line)) {
                     // An incidental JNI_CreateJavaVM in a backtrace is not
                     // evidence of a JNI violation. Keep only ART call names.
@@ -77,7 +84,8 @@ internal class ArtDiagnostics {
                     continue
                 }
                 val linker = linkerFailure.containsMatchIn(line)
-                val abort = critical.containsMatchIn(line) || linker
+                val startup = zygote && zygoteFailure.containsMatchIn(line)
+                val abort = critical.containsMatchIn(line) || linker || startup
                 if (!abort && dumpLine.containsMatchIn(line)) continue
                 val body = line.substringAfter("] ").trimStart()
                 // Free-form thread dumps and unrelated log text stay private.
@@ -89,6 +97,7 @@ internal class ArtDiagnostics {
                 if (abort && source == "F" && fatalCause == null) fatalCause = item
                 if (abort && firstAbort == null) firstAbort = item
                 if (linker && firstLinker == null) firstLinker = item
+                if (startup && firstZygote == null) firstZygote = item
                 when (source) {
                     "F" -> if (firstFatal == null) firstFatal = item
                     "E" -> if (firstError == null) firstError = item
@@ -107,7 +116,7 @@ internal class ArtDiagnostics {
             clipped -> "$packets warning/error packets · sample capped"
             else -> "$packets warning/error packets"
         }
-        val selected = listOfNotNull(fatalCause, firstAbort, firstLinker, firstFatal, firstError, firstStderr).toMutableSet()
+        val selected = listOfNotNull(fatalCause, firstAbort, firstZygote, firstLinker, firstFatal, firstError, firstStderr).toMutableSet()
         selected += details.values.filterNot { it.startsWith("W · ") }.take(6)
         selected += details.values.filter { it.startsWith("W · ") }.takeLast(2)
         return buildList {
@@ -121,6 +130,8 @@ internal class ArtDiagnostics {
     }
 
     private companion object {
+        val announcement = "Zygote\u0000Accepting command socket connections\u0000".toByteArray()
+        val zygoteFailure = Regex("""(?i)zygote died|failed to (?:unshare|mount|setpgid)|error (?:creating|changing) (?:dalvik|cache)|socket unset|error building socket|unable to fetch (?:zygote|usap)|zygote settaskprofiles|unable to determine abi""")
         val fdMissing = Regex("""readlink\("/proc/self/fd/(\d{1,7})"\) failed: No such file or directory \[fd=\1\]""")
         val pathFallback = Regex("""warning: unable to get realpath for the library "/(?:apex|system|system_ext)/[A-Za-z0-9_+.@/-]+"\. Will use given path\.""")
         val linkerFailure = Regex("""(?i)error finding ns |dlopen failed|cannot locate symbol|LoadNativeLibrary failed|not accessible for the namespace""")

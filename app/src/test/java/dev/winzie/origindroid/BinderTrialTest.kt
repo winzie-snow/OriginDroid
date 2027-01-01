@@ -58,6 +58,10 @@ class BinderTrialTest {
         val lib = folder.newFolder()
         val trial = BinderTrial(guest, lib, work, mutableListOf()) {}
         for (step in BinderStep.values()) {
+            if (step == BinderStep.ZYGOTE) {
+                assertThrows(LayoutError::class.java) { trial.command(step, session) }
+                continue // Validated commands are checked by ZygoteTrialTest.
+            }
             if (step == BinderStep.FRAMEWORK) {
                 assertThrows(IllegalArgumentException::class.java) { trial.command(step, session) }
                 continue // Validated commands are checked by FrameworkTrialTest.

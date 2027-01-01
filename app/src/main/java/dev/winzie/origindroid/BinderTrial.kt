@@ -13,7 +13,7 @@ internal enum class BinderStep(val label: String) {
     DRIVER("Private binderd"), PEER("Binder peer"), CLIENT("Binder client"),
     LIST("servicemanager dependencies"), SERVICE("servicemanager"), QUERY("Manager inquiry"),
     REGISTRY_DRIVER("Registry binderd"), POLICY("Private registry policy"),
-    FRAMEWORK("app_process64 tool"),
+    FRAMEWORK("app_process64 tool"), ZYGOTE("Lazy guest Zygote"),
     LISTENER("Private readiness socket"), READ("Guest property reader"), REGISTRY("Guest service list")
 }
 
@@ -130,6 +130,10 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
 
     internal fun command(step: BinderStep, dir: File, nonce: String = "",
                          linker: ManagerLinker? = null, jars: List<String> = emptyList()): ProcessBuilder {
+        if (step == BinderStep.ZYGOTE) {
+            require(linker == null && nonce.isEmpty())
+            return ZygoteTrial.command(File(lib, "libtawcroot.so"), guest, dir, jars)
+        }
         if (step == BinderStep.FRAMEWORK) {
             require(linker == null)
             return FrameworkTrial.command(File(lib, "libtawcroot.so"), guest, dir, jars, nonce)
@@ -229,7 +233,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
 
         fun failure() {
             log?.drain(diagnostics)
-            val messages = if (children.lastOrNull()?.step == BinderStep.FRAMEWORK)
+            val messages = if (children.lastOrNull()?.step in setOf(BinderStep.FRAMEWORK, BinderStep.ZYGOTE))
                 listOf(prefix(children.last().err), prefix(kmsg))
             else listOf(prefix(kmsg)) + children.asReversed().map { prefix(it.err) }
             diagnostics.stderr(messages.joinToString("\n"))
@@ -369,9 +373,41 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         }
     }
 
+    private fun Session.zygote(driver: Child, server: Child, policy: Child, jars: List<String>,
+                               baseline: String, targets: List<String>) {
+        val prior = prefix(policy.out)
+        val denied = RegistryPolicy.verifyFramework(prefix(server.err), baseline, prior, targets)
+        log?.drain(diagnostics)
+        diagnostics = ArtDiagnostics(zygote = true)
+        report += "Starting app_process64 · Zygote mode · lazy preload"
+        start(BinderStep.ZYGOTE, jars = jars).use { supervisor ->
+            try {
+                waitFor("Waiting for the two private Zygote listeners", 85) {
+                    driver.requireLive()
+                    server.requireLive()
+                    !supervisor.process.isAlive
+                }
+            } finally {
+                ZygoteTrial.checkpoints(prefix(supervisor.out), report)
+                log?.drain(diagnostics)
+                if (diagnostics.sawZygoteAnnouncement)
+                    report += "Zygote · Android announced it was accepting command connections"
+            }
+            policy.requireLive()
+            val current = prefix(policy.out)
+            layout(current.startsWith(prior), "Zygote · registry history changed")
+            val more = RegistryPolicy.verifyFramework(prefix(server.err), baseline, current, targets).drop(denied.size)
+            if (more.isNotEmpty()) report += "Zygote · guest reader find denied ×${more.size}"
+            ZygoteTrial.verify(supervisor.result())
+            report += "Zygote listener test passed · supervisor exited 0"
+        }
+    }
+
     fun manager(linker: ManagerLinker, publish: (String, String) -> Unit,
-                jars: List<String> = emptyList(), targets: List<String> = emptyList(), prepareClient: () -> Unit) {
+                jars: List<String> = emptyList(), targets: List<String> = emptyList(),
+                prepareZygote: (() -> Unit)? = null, prepareClient: () -> Unit) {
         require(jars.isNotEmpty() || targets.isEmpty())
+        require(prepareZygote == null || jars.isNotEmpty())
         session("manager") {
             start(BinderStep.LIST, linker = linker).use { listing ->
                 waitFor("Checking servicemanager libraries") { !listing.process.isAlive }
@@ -413,6 +449,11 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                             prepareClient()
                             val baseline = registry(driver, server, policy)
                             if (jars.isNotEmpty()) framework(driver, server, policy, jars, baseline, targets)
+                            if (prepareZygote != null) {
+                                report += "Preparing guest Zygote"
+                                prepareZygote()
+                                zygote(driver, server, policy, jars, baseline, targets)
+                            }
                         }
                     }
                 }

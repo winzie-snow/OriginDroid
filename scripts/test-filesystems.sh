@@ -177,7 +177,9 @@ props = ("ro.zygote=zygote64\nro.build.version.sdk=35\nro.build.version.release=
          "ro.build.version.codename=REL\n" + "unknown=PRIVATE_FIXTURE\n"*3300)
 (base/"modules/system/build.prop").write_text(props)
 (base/"modules/system/etc/init/hw/init.zygote64.rc").write_text(
-    "service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server\n" +
+    "service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote\n"
+    "    user root\n    socket zygote stream 660 root system\n    socket usap_pool_primary stream 660 root system\n"
+    "    onrestart restart fixture\n" +
     "# example\n"*2000)
 (base/"modules/etc/vintf/manifest.xml").write_text("<manifest><hal><name>android.hardware.graphics.composer3</name></hal></manifest>" + " "*32000)
 # Retain enough varied data to test both stored and compressed clusters.

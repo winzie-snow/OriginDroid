@@ -26,3 +26,5 @@ echo "Verified host Java challenge and built the standalone guest DEX"
 cc="${3:?NDK required}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
 "$cc" -std=gnu11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 \
     guest-probe/binder_probe.c -ldl -o "$dest/origin-binder"
+"$cc" -std=gnu11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 \
+    guest-probe/zygote_probe.c -o "$dest/origin-zygote"

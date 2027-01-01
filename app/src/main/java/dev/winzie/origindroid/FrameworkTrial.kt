@@ -98,7 +98,7 @@ internal object FrameworkTrial {
         return paths
     }
 
-    private fun validate(paths: List<String>) {
+    fun validate(paths: List<String>) {
         layout(paths.size in 1..160 && paths.distinct().size == paths.size &&
             paths.joinToString(":").length < 16384, "Empty, repeated or excessive boot class path")
         paths.forEach { moduleOf(it) }
@@ -150,6 +150,10 @@ internal object FrameworkTrial {
             "Missing or unexpected graphics evidence")
     }
 
+    fun sessionBinds(guest: TrialRoot, session: File) = listOf(
+        "-b", File(session, "binderfs").absolutePath + ":/dev/binderfs",
+        "-b", File(guest.root, "$APP_CONFIG/cmdline").absolutePath + ":/proc/self/cmdline:ro")
+
     // No zygote flags, init scripts, user commands or shell.
     fun command(tool: File, guest: TrialRoot, session: File? = null, jars: List<String> = emptyList(),
                 nonce: String = ""): ProcessBuilder {
@@ -161,9 +165,9 @@ internal object FrameworkTrial {
         } else {
             require(validNonce.matches(nonce))
             validate(jars)
-            args += listOf("--owners", "-b", File(session, "binderfs").absolutePath + ":/dev/binderfs",
-                "-b", File(guest.root, "$APP_CONFIG/cmdline").absolutePath + ":/proc/self/cmdline:ro",
-                "--", APP_PROCESS, "-Xbootclasspath:$cp", "-Xbootclasspath-locations:$cp",
+            args += "--owners"
+            args += sessionBinds(guest, session)
+            args += listOf("--", APP_PROCESS, "-Xbootclasspath:$cp", "-Xbootclasspath-locations:$cp",
                 "-Ximage:/system/non-existent/boot.art", "-Xnoimage-dex2oat",
                 "-Djava.io.tmpdir=/data/local/tmp", "-cp", PROBE_PATH,
                 "/system/bin", "OriginFramework", nonce)

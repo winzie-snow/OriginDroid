@@ -229,18 +229,38 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         report += "dalvikvm64 · ARM64 · ${checked.size} libraries checked · read-only test DEX"
     }
 
-    fun prepareBinder(tree: ImageTree, binary: ByteArray) {
-        layout(binary.size in 128..1048576, "Unexpected Binder probe size")
-        writeBytes(BINDER_PROBE, binary)
-        val elf = TrialElf.read(output(BINDER_PROBE))
+    private fun stageHelper(tree: ImageTree, binary: ByteArray, path: String, label: String) {
+        layout(binary.size in 128..1048576, "Unexpected $label probe size")
+        writeBytes(path, binary)
+        val elf = TrialElf.read(output(path))
         layout(elf.entry && elf.interpreter == INTERP && "libc.so" in elf.needed &&
             elf.needed.all { it in setOf("libc.so", "libdl.so", "libm.so") },
-            "Expected an ARM64 Binder probe using only Bionic")
+            "Expected an ARM64 $label probe using only Bionic")
         val base = if (tree.find("system")?.directory == true) "system/" else ""
-        resolveLibraries(tree, base, BINDER_PROBE, elf)
+        resolveLibraries(tree, base, path, elf)
+    }
+
+    fun prepareBinder(tree: ImageTree, binary: ByteArray) {
+        stageHelper(tree, binary, BINDER_PROBE, "Binder")
         layout(output("/dev/binderfs").mkdir(), "Cannot prepare private Binder directory")
         // Constant guest-relative alias. Never follow a link from an image.
         Files.createSymbolicLink(output("/dev/binder").toPath(), Paths.get("binderfs/binder"))
+    }
+
+    fun prepareZygote(tree: ImageTree, binary: ByteArray) {
+        val base = if (tree.find("system")?.directory == true) "system/" else ""
+        val rc = listOf("etc/init/hw", "etc/init").mapNotNull { tree.find("${base}$it/init.zygote64.rc") }
+            .singleOrNull() ?: throw LayoutError("Expected one init.zygote64.rc in system")
+        layout(rc.regular && rc.size in 1..65536L, "Unsupported init.zygote64.rc")
+        ZygoteTrial.checkRole(tree.readFile(rc, 0, rc.size.toInt()).toString(Charsets.UTF_8))
+        report += "init.zygote64.rc · primary app_process64 and two stream sockets confirmed"
+        stageHelper(tree, binary, ZYGOTE_PROBE, "Zygote")
+        val program = output(APP_PROCESS)
+        // The guest exec path checks the executable bit. Grant owner execute
+        // only to the already verified private copy, preserving read-only data.
+        layout(program.isFile && TrialElf.read(program).entry && program.setExecutable(true, true),
+            "Cannot prepare guest app_process64 for Zygote")
+        report += "Zygote supervisor · ARM64 ELF · private guest session"
     }
 
     fun prepareManager(tree: ImageTree, appContext: ByteArray): ManagerLinker {
