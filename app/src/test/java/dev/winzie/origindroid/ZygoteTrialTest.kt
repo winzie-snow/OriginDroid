@@ -51,6 +51,12 @@ class ZygoteTrialTest {
             "-b", File(root.root, "$APP_CONFIG/cmdline").absolutePath + ":/proc/self/cmdline:ro",
             "--", "/system/bin/origin-zygote"), args)
         assertEquals(jars.joinToString(":"), command.environment()["BOOTCLASSPATH"])
+        val eager = BinderTrial(root, lib, folder.newFolder(), mutableListOf(), preload = true) {}
+        val run = eager.command(BinderStep.ZYGOTE, session, jars = jars)
+        assertEquals(args + "--eager-preload", run.command())
+        assertEquals(command.environment(), run.environment())
+        assertFalse(run.command().any { "system-server" in it || "lazy" in it })
+        assertThrows(LayoutError::class.java) { eager.command(BinderStep.ZYGOTE, session) }
         assertFalse(command.environment().keys.any { it.startsWith("LD_") || it.startsWith("ANDROID_SOCKET_") ||
             it == "CLASSPATH" || it == "EMULATED_STORAGE_TARGET" })
         assertThrows(LayoutError::class.java) { trial.command(BinderStep.ZYGOTE, session, jars = jars + "/host.jar") }
@@ -118,6 +124,25 @@ class ZygoteTrialTest {
         assertEquals(3, partial.size)
         assertTrue("primary socket listening" in partial.last())
         assertFalse(partial.any { "passed" in it || "OD31_" in it })
+    }
+
+    @Test fun eagerObservationCannotReuseLazyEvidenceOrOnlyOneInput() {
+        val inputs = "OD35_CLASSES\nOD35_RESOURCES\n"
+        val complete = markers.replace("OD31_CHILD\n", "OD35_EAGER\nOD31_CHILD\n$inputs")
+        ZygoteTrial.verify(TrialResult(0, complete), true)
+        assertThrows(LayoutError::class.java) { ZygoteTrial.verify(TrialResult(0, complete)) }
+        for (bad in listOf(markers, complete.replace("OD35_EAGER\n", ""), complete.replace("OD35_CLASSES\n", ""),
+            complete.replace("OD35_RESOURCES\n", ""), complete.replace(inputs, inputs + inputs),
+            complete.replace(inputs, "OD35_RESOURCES\nOD35_CLASSES\n"), complete.replace("OD31_REAPED\n", ""))) {
+            assertThrows(LayoutError::class.java) { ZygoteTrial.verify(TrialResult(0, bad, complete), true) }
+        }
+        for (code in 69..71) assertThrows(LayoutError::class.java) {
+            ZygoteTrial.verify(TrialResult(code, complete), true)
+        }
+        val partial = mutableListOf<String>()
+        ZygoteTrial.checkpoints(complete.substringBefore("OD35_RESOURCES"), partial, true)
+        assertEquals("Zygote · preloaded-classes read and closed", partial.last())
+        assertFalse(partial.any { "listening" in it || "passed" in it || "OD35_" in it })
     }
 
     @Test fun reportEarlyExitOrSignalWithoutAdoptingUnverifiedOutput() {

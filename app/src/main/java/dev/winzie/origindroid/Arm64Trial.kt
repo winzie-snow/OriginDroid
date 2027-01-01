@@ -196,7 +196,7 @@ internal object Arm64Trial {
                         FrameworkTrial.verifyGraphics(result)
                         report += "$label · libandroid.so opened · both AHardwareBuffer conversions and ANativeWindow_fromSurface resolved"
                     }
-                    GuestLookup.CONNECTIVITY, GuestLookup.STATSD ->
+                    GuestLookup.CONNECTIVITY, GuestLookup.STATSD, GuestLookup.CONSCRYPT ->
                         report += FrameworkTrial.verifyBootJni(lookup, result)
                     GuestLookup.VIVO -> report += "$label · ${VivoRuntime.verify(guest.root, result)}"
                     GuestLookup.ART_PLUGIN -> {
@@ -240,18 +240,20 @@ internal object Arm64Trial {
 
     fun run(file: FileChannel, base: File, source: TrialSource, libDir: File,
             progress: (String) -> Unit, probe: ByteArray? = null, binder: ByteArray? = null,
-            framework: Boolean = false, zygote: ByteArray? = null): List<String> {
+            framework: Boolean = false, zygote: ZygoteRequest? = null): List<String> {
         require(binder == null || probe != null)
         require(!framework || binder != null)
         require(zygote == null || framework)
+        val preload = zygote?.mode == ZygoteMode.EAGER
         val kind = when {
+            preload -> "Zygote preload"
             zygote != null -> "Zygote listener"
             framework -> "framework"
             binder != null -> "Binder"
             probe != null -> "ART"
             else -> "file"
         }
-        val report = mutableListOf("OriginDroid 0.34 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.35 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -267,14 +269,14 @@ internal object Arm64Trial {
                         if (binder != null) {
                             report += "Preparing private Binder"
                             stager.prepareBinder(tree, binder)
-                            val trial = BinderTrial(guest, libDir, work, report, progress)
+                            val trial = BinderTrial(guest, libDir, work, report, preload, progress)
                             trial.exchange()
                             report += "Preparing guest servicemanager"
                             val linker = stager.prepareManager(tree, BinderTrial.currentContext())
                             val jars = if (framework) {
                                 report += "Preparing Android framework"
                                 val zygoteSource = if (zygote != null) source else null
-                                val bootJars = stager.Framework(tree, ext).prepare(zygoteSource)
+                                val bootJars = stager.Framework(tree, ext).prepare(zygoteSource, preload)
                                 val check = FrameworkTrial.command(tool, guest)
                                 val diagnostics = ArtDiagnostics()
                                 TrialLog.open(guest.root).use { log ->
@@ -296,13 +298,15 @@ internal object Arm64Trial {
                                     checkLookup(tool, guest, work, report, progress, GuestLookup.ART_PLUGIN)
                                 if (zygoteSource == TrialSource.X100)
                                     checkLookup(tool, guest, work, report, progress, GuestLookup.VIVO)
+                                if (preload)
+                                    checkLookup(tool, guest, work, report, progress, GuestLookup.CONSCRYPT)
                                 bootJars
                             } else emptyList()
                             val targets = if (framework) stager.prepareFrameworkLookups() else emptyList()
-                            val prepareZygote: (() -> Unit)? = zygote?.let { binary ->
-                                { stager.prepareZygote(tree, binary) }
+                            val prepareZygote: (() -> Unit)? = zygote?.let { request ->
+                                { stager.prepareZygote(tree, request.supervisor) }
                             }
-                            trial.manager(linker, { pid, message -> stager.publishReady(pid, message, framework) },
+                            trial.manager(linker, { pid, message -> stager.publishReady(pid, message, framework, preload) },
                                 jars, targets, prepareZygote) { stager.prepareRegistryClient(tree) }
                         }
                     }
@@ -322,7 +326,7 @@ internal object Arm64Trial {
         } catch (_: RuntimeException) {
             report += "Stopped · unsupported image or process setup"
         }
-        return report + if (zygote != null) "Zygote listener test only. No Android init, system_server, app launch or launcher."
+        return report + if (zygote != null) "$kind test only. No Android init, system_server, app launch or launcher."
         else if (framework) "Framework tool test only. No init, Zygote, system_server or launcher."
         else if (binder != null) "Standalone service test only. No init, Zygote, system_server or launcher."
         else "No init, Android services or launcher started. This test cannot confirm a boot."

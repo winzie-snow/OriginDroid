@@ -37,7 +37,8 @@ internal object GuestRegistry {
         .mapNotNull { loaderPid.matchEntire(it)?.groupValues?.get(1) }
         .singleOrNull()?.takeIf { it.toInt() > 1 } ?: throw LayoutError("Manager process identity unconfirmed")
 
-    fun snapshot(loader: String, received: String, framework: Boolean = false): ByteArray {
+    fun snapshot(loader: String, received: String, framework: Boolean = false, preload: Boolean = false): ByteArray {
+        require(!preload || framework)
         val pid = managerPid(loader)
         val match = request.matchEntire(received) ?: throw LayoutError("Missing manager readiness request")
         val (sender, key, value) = match.destructured
@@ -52,6 +53,14 @@ internal object GuestRegistry {
             keys["ro.build.version.all_codenames"] = "REL"
             keys["ro.product.cpu.abilist"] = "arm64-v8a"
             keys["ro.product.cpu.abilist64"] = "arm64-v8a"
+        }
+        if (preload) {
+            // The class/resource trial has no vendor graphics stack. Only
+            // the disposable guest sees this headless test configuration.
+            keys["ro.zygote.disable_gl_preload"] = "true"
+            keys["config.disable_renderscript"] = "true"
+            keys["log.tag.Zygote"] = "I"
+            keys["log.tag.Resources"] = "I"
         }
         return encode(keys)
     }

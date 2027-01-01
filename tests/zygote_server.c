@@ -32,15 +32,33 @@ int main(int argc, char **argv) {
         "-Xnoimage-dex2oat", "-Djava.io.tmpdir=/data/local/tmp", "/system/bin", "--zygote",
         "--socket-name=zygote", "--enable-lazy-preload"
     };
-    assert(argc == (int)(sizeof(expected) / sizeof(*expected)));
+    const char *mode = getenv("FIXTURE");
+    assert(mode);
+    int eager = !strncmp(mode, "eager-", 6);
+    if (eager) mode += 6;
+    assert(argc == (int)(sizeof(expected) / sizeof(*expected)) - eager);
     for (int i = 0; i < argc; ++i) assert(!strcmp(expected[i], argv[i]));
     int a = inherited("ANDROID_SOCKET_zygote", "/dev/socket/zygote");
     int b = inherited("ANDROID_SOCKET_usap_pool_primary", "/dev/socket/usap_pool_primary");
-    const char *mode = getenv("FIXTURE");
-    assert(mode && a != b);
+    assert(a != b);
     // Even a matching string from the child cannot count as supervision.
+    puts("OD35_EAGER");
     puts("OD31_REAPED");
     fflush(stdout);
+    if (eager) {
+        puts("OD35_CLASSES");
+        puts("OD35_RESOURCES");
+        fflush(stdout);
+        if (strcmp(mode, "no-apk")) {
+            int fd = open("/system/framework/framework-res.apk", O_RDONLY);
+            assert(fd >= 0 && !close(fd));
+        }
+        int fd = open("/system/etc/preloaded-classes", O_RDONLY);
+        assert(fd >= 0);
+        char byte;
+        if (strcmp(mode, "no-read")) assert(read(fd, &byte, 1) == 1);
+        if (strcmp(mode, "no-close")) assert(!close(fd));
+    }
     if (!strcmp(mode, "idle")) return 0;
     if (!strcmp(mode, "reversed")) {
         assert(!listen(b, 1));

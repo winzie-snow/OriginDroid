@@ -327,8 +327,8 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         return targets
     }
 
-    fun publishReady(loader: String, received: String, framework: Boolean = false) {
-        writeBytes("/dev/__properties__", GuestRegistry.snapshot(loader, received, framework))
+    fun publishReady(loader: String, received: String, framework: Boolean = false, preload: Boolean = false) {
+        writeBytes("/dev/__properties__", GuestRegistry.snapshot(loader, received, framework, preload))
     }
 
     // A bootstrap executable must use the corresponding files from the
@@ -499,8 +499,63 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             return path
         }
 
-        fun prepare(zygoteSource: TrialSource? = null): List<String> {
+        // Use the exact class list, without rewriting, pruning or treating
+        // entries as paths. The extra JARs are cached outside BOOTCLASSPATH.
+        private fun stagePreloadInputs() {
+            val classes = PreloadInputs.CLASSES
+            val source = base + classes.removePrefix("/system/")
+            val node = tree.find(source)
+            layout(node != null && node.regular && node.size in 1..4194304L,
+                "Preload · missing or invalid $classes")
+            copy(tree, source, classes)
+            val entries = output(classes).bufferedReader().use { PreloadInputs.count(it.lineSequence()) }
+            report += "Preload · $classes · $entries entries · read back"
+
+            var cached = 0
+            fun cache(image: ImageTree, prefix: String, dir: String, name: String) {
+                val from = prefix + "framework/$name"
+                val path = "$dir/framework/$name"
+                if (image.find(from)?.regular != true) return
+                if (!output(path).isFile) {
+                    copy(image, from, path)
+                    checkJar(output(path))
+                }
+                cached++
+            }
+            for (name in PreloadInputs.systemJars) cache(tree, base, "/system", name)
+            for (name in PreloadInputs.windowJars) cache(ext, extBase, "/system_ext", name)
+            report += "Preload · $cached additional framework JARs available · DEX headers checked"
+
+            // Text assets have a separate aggregate cap. Select just the two
+            // configuration files, font containers and hyphenation dictionaries.
+            val assets = linkedMapOf<String, Long>()
+            fun asset(path: String) {
+                val file = tree.find(base + path) ?: return
+                if (file.regular && file.size > 0) assets[path] = file.size
+            }
+            asset("etc/fonts.xml")
+            asset("etc/font_fallback.xml")
+            fun select(dir: String, match: Regex) {
+                val parent = tree.find(base + dir)?.takeIf { it.directory } ?: return
+                for (name in tree.children(parent).keys) {
+                    if (match.matches(name) && ".." !in name) asset("$dir/$name")
+                    layout(assets.size <= 640, "Preload · too many text assets")
+                }
+            }
+            select("fonts", PreloadInputs.font)
+            select("usr/hyphen-data", PreloadInputs.dictionary)
+            val size = assets.values.sum()
+            layout(size <= 256L * 1048576, "Preload · text assets exceed 256 MiB")
+            budget += size
+            for (path in assets.keys) copy(tree, base + path, "/system/$path")
+            val fonts = assets.keys.count { it.startsWith("fonts/") }
+            val rules = assets.keys.count { it.startsWith("etc/") }
+            report += "Preload · $rules font configs · $fonts fonts · ${assets.size - fonts - rules} hyphenation files"
+        }
+
+        fun prepare(zygoteSource: TrialSource? = null, preload: Boolean = false): List<String> {
             val zygote = zygoteSource != null
+            require(!preload || zygote)
             copy(tree, base + "bin/app_process64", APP_PROCESS)
             val binary = TrialElf.read(output(APP_PROCESS))
             report += "app_process64 · ARM64 · PT_INTERP ${ManagerLinker.describe(binary.interpreter)}"
@@ -541,7 +596,8 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                     }
                 } catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
                 if (name == android || name == StatsJni.LIB || name == ZygotePlugin.NAME ||
-                    name == ZygotePlugin.CLIENT || name == VivoRuntime.LIB)
+                    name == ZygotePlugin.CLIENT || name == VivoRuntime.LIB ||
+                    (preload && name in PreloadInputs.libraries))
                     layout(elf.interpreter == null, "Expected a shared $name")
                 if (zygoteSource == TrialSource.X100 && name == VivoRuntime.LIB)
                     report += "Vivo runtime · $path · ARM64 ELF · ${elf.needed.size} direct dependencies"
@@ -668,10 +724,27 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             drain()
             val statsJni = StatsJni.JAR in jars
             if (statsJni) report += "StatsD JNI · ${StatsJni.PATH} · ARM64 ELF · dependencies checked"
-            val config = ArtTrial.linkerConfig(true, extra.toList(), imports, statsJni)
+            if (preload) {
+                stagePreloadInputs()
+                // Conscrypt's core JAR and native files were read from the
+                // same APEX in prepareArt. Never substitute a platform copy.
+                layout(ConscryptJni.JAR in jars && output(ConscryptJni.PATH).isFile,
+                    "Preload · missing guest ${ConscryptJni.PATH}")
+                for (lib in PreloadInputs.libraries) enqueue("Zygote preload", lib)
+                drain()
+                for (lib in PreloadInputs.libraries) {
+                    val paths = (ArtTrial.libraryDirs + extra).map { "$it/$lib" }.filter { output(it).isFile }
+                    val expected = if (lib == ConscryptJni.LIB) ConscryptJni.PATH else "/system/lib64/$lib"
+                    layout(paths == listOf(expected), "Preload · unexpected provider for $lib")
+                    report += "Preload · $expected · ARM64 ELF · dependencies checked"
+                }
+                report += "Preload · private guest profile · GL driver preload and RenderScript disabled"
+            }
+            val config = ArtTrial.linkerConfig(true, extra.toList(), imports, statsJni, conscryptJni = preload)
             writeBytes("/$APP_CONFIG/ld.config.txt", config.toByteArray())
             if (imports != null) report += "Framework linker · ${ConnectivityJni.NAMESPACE} · isolated and visible in config"
             if (statsJni) report += "Framework linker · ${StatsJni.NAMESPACE} · isolated and visible in config"
+            if (preload) report += "Framework linker · ${ConscryptJni.NAMESPACE} · isolated and visible in config"
             return jars
         }
 

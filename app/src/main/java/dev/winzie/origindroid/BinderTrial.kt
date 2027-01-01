@@ -13,7 +13,7 @@ internal enum class BinderStep(val label: String) {
     DRIVER("Private binderd"), PEER("Binder peer"), CLIENT("Binder client"),
     LIST("servicemanager dependencies"), SERVICE("servicemanager"), QUERY("Manager inquiry"),
     REGISTRY_DRIVER("Registry binderd"), POLICY("Private registry policy"),
-    FRAMEWORK("app_process64 tool"), ZYGOTE("Lazy guest Zygote"),
+    FRAMEWORK("app_process64 tool"), ZYGOTE("Guest Zygote"),
     LISTENER("Private readiness socket"), READ("Guest property reader"), REGISTRY("Guest service list")
 }
 
@@ -21,7 +21,8 @@ internal enum class BinderStep(val label: String) {
  * The first driver never hosts the real service. The second never runs the
  * challenge peer. Nothing from this workspace can mark a container booted. */
 internal class BinderTrial(private val guest: TrialRoot, private val lib: File, private val work: File,
-                           private val report: MutableList<String>, private val progress: (String) -> Unit) {
+                           private val report: MutableList<String>, private val preload: Boolean = false,
+                           private val progress: (String) -> Unit) {
     companion object {
         private const val LIMIT = 65536
         private val challenge = Regex("[0-9a-f]{32}")
@@ -132,7 +133,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                          linker: ManagerLinker? = null, jars: List<String> = emptyList()): ProcessBuilder {
         if (step == BinderStep.ZYGOTE) {
             require(linker == null && nonce.isEmpty())
-            return ZygoteTrial.command(File(lib, "libtawcroot.so"), guest, dir, jars)
+            return ZygoteTrial.command(File(lib, "libtawcroot.so"), guest, dir, jars, preload)
         }
         if (step == BinderStep.FRAMEWORK) {
             require(linker == null)
@@ -378,18 +379,22 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         val prior = prefix(policy.out)
         val denied = RegistryPolicy.verifyFramework(prefix(server.err), baseline, prior, targets)
         log?.drain(diagnostics)
-        diagnostics = ArtDiagnostics(zygote = true)
-        report += "Starting app_process64 · Zygote mode · lazy preload"
+        val trace = if (preload) PreloadTrace() else null
+        diagnostics = ArtDiagnostics(zygote = true, preload = trace)
+        report += "Starting app_process64 · Zygote mode · " + if (preload) "eager preload" else "lazy preload"
         start(BinderStep.ZYGOTE, jars = jars).use { supervisor ->
             try {
-                waitFor("Waiting for the two private Zygote listeners", 85) {
+                val status = if (preload) "Waiting for class and resource preload and both Zygote listeners"
+                    else "Waiting for the two private Zygote listeners"
+                waitFor(status, if (preload) 110 else 85) {
                     driver.requireLive()
                     server.requireLive()
                     !supervisor.process.isAlive
                 }
             } finally {
-                ZygoteTrial.checkpoints(prefix(supervisor.out), report)
+                ZygoteTrial.checkpoints(prefix(supervisor.out), report, preload)
                 log?.drain(diagnostics)
+                if (trace != null) report += trace.summary()
                 if (diagnostics.sawZygoteAnnouncement)
                     report += "Zygote · Android announced it was accepting command connections"
             }
@@ -398,8 +403,13 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
             layout(current.startsWith(prior), "Zygote · registry history changed")
             val more = RegistryPolicy.verifyFramework(prefix(server.err), baseline, current, targets).drop(denied.size)
             if (more.isNotEmpty()) report += "Zygote · guest reader find denied ×${more.size}"
-            ZygoteTrial.verify(supervisor.result())
-            report += "Zygote listener test passed · supervisor exited 0"
+            ZygoteTrial.verify(supervisor.result(), preload)
+            if (trace == null) report += "Zygote listener test passed · supervisor exited 0"
+            else {
+                report += "Zygote · eager startup reached both listeners · supervisor exited 0"
+                trace.verify()
+                report += "Zygote preload test passed · preload returned and both listeners confirmed"
+            }
         }
     }
 
@@ -408,6 +418,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                 prepareZygote: (() -> Unit)? = null, prepareClient: () -> Unit) {
         require(jars.isNotEmpty() || targets.isEmpty())
         require(prepareZygote == null || jars.isNotEmpty())
+        require(!preload || prepareZygote != null)
         session("manager") {
             start(BinderStep.LIST, linker = linker).use { listing ->
                 waitFor("Checking servicemanager libraries") { !listing.process.isAlive }

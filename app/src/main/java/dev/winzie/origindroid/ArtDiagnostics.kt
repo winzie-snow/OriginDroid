@@ -6,7 +6,7 @@ package dev.winzie.origindroid
  * bounded number of logdw payloads in the receive loop, and do the slower
  * filtering after the child exits. Keep separate slots for actual fatals.
  */
-internal class ArtDiagnostics(private val zygote: Boolean = false) {
+internal class ArtDiagnostics(private val zygote: Boolean = false, private val preload: PreloadTrace? = null) {
     var sawZygoteAnnouncement = false
         private set
     private val records = mutableListOf<Pair<Int, ByteArray>>()
@@ -22,6 +22,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false) {
     // a NUL-terminated tag and the message. Never export the tag, TID or time.
     fun packet(data: ByteArray, count: Int) {
         if (count !in 14..minOf(data.size, 5120)) return
+        if (zygote) preload?.packet(data, count)
         val id = data[0].toInt()
         val priority = data[11].toInt()
         // One optional platform announcement, never evidence of a listen.
@@ -77,7 +78,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false) {
                 if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line ||
                     "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line ||
                     "OD30_" in line || "OD31_" in line || "OD32_" in line || "OD33_" in line ||
-                    "OD34_" in line) continue
+                    "OD34_" in line || "OD35_" in line) continue
                 if (frameLine.containsMatchIn(line)) {
                     // An incidental JNI_CreateJavaVM in a backtrace is not
                     // evidence of a JNI violation. Keep only ART call names.
@@ -132,7 +133,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false) {
 
     private companion object {
         val announcement = "Zygote\u0000Accepting command socket connections\u0000".toByteArray()
-        val zygoteFailure = Regex("""(?i)zygote died|failed to (?:unshare|mount|setpgid)|error (?:creating|changing) (?:dalvik|cache)|socket unset|error building socket|unable to fetch (?:zygote|usap)|zygote settaskprofiles|unable to determine abi""")
+        val zygoteFailure = Regex("""(?i)zygote died|failed to (?:unshare|mount|setpgid|drop root|restore root)|error (?:creating|changing) (?:dalvik|cache)|socket unset|error building socket|unable to fetch (?:zygote|usap)|zygote settaskprofiles|unable to determine abi|(?:error|failure) preloading|error reading /system/etc/preloaded-classes""")
         val fdMissing = Regex("""readlink\("/proc/self/fd/(\d{1,7})"\) failed: No such file or directory \[fd=\1\]""")
         val pathFallback = Regex("""warning: unable to get realpath for the library "/(?:apex|system|system_ext)/[A-Za-z0-9_+.@/-]+"\. Will use given path\.""")
         val linkerFailure = Regex("""(?i)error finding ns |dlopen failed|cannot locate symbol|LoadNativeLibrary failed|not accessible for the namespace""")

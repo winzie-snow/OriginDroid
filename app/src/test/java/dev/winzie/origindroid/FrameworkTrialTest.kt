@@ -167,6 +167,8 @@ class FrameworkTrialTest {
         check(GuestLookup.CONNECTIVITY, "check-connectivity", "com_android_tethering",
             "libframework-connectivity-tiramisu-jni.so", net, stats)
         check(GuestLookup.STATSD, "check-statsd", "com_android_os_statsd", "libstats_jni.so", stats, net)
+        check(GuestLookup.CONSCRYPT, "check-conscrypt", "com_android_conscrypt", "libjavacrypto.so",
+            "OD35_CONSCRYPT\n", stats)
         assertThrows(IllegalArgumentException::class.java) {
             FrameworkTrial.verifyBootJni(GuestLookup.ART_PLUGIN, TrialResult(0, stats))
         }
@@ -217,9 +219,10 @@ class FrameworkTrialTest {
     @Test fun privatePropertyReaderCanWalkAllSiblingAndParentLinks() {
         val pid = "OD22_MANAGER 120\n"
         val msg = "OD22_LISTEN\nOD22_SET 120 servicemanager.ready=true\n"
-        val area = GuestRegistry.snapshot(pid, msg, true)
-        val b = ByteBuffer.wrap(area).order(ByteOrder.LITTLE_ENDIAN)
-        fun read(key: String): String? {
+        val normal = GuestRegistry.snapshot(pid, msg, true)
+        val eager = GuestRegistry.snapshot(pid, msg, true, preload = true)
+        fun read(key: String, area: ByteArray = normal): String? {
+            val b = ByteBuffer.wrap(area).order(ByteOrder.LITTLE_ENDIAN)
             var root = 128
             for (part in key.split('.')) {
                 var offset = b.getInt(root + 16)
@@ -237,7 +240,7 @@ class FrameworkTrialTest {
             if (prop == 0) return null
             val end = (prop + 96 + key.length + 1 + 3) and -4
             assertTrue(end <= b.getInt(0))
-            if (key == "ro.product.cpu.abilist64") assertEquals(end, b.getInt(0))
+            if (key == "ro.product.cpu.abilist64" && area === normal) assertEquals(end, b.getInt(0))
             return String(area, 128 + prop + 4, b.getInt(128 + prop) ushr 24)
         }
         assertEquals("true", read("servicemanager.ready"))
@@ -249,6 +252,15 @@ class FrameworkTrialTest {
         assertEquals("arm64-v8a", read("ro.product.cpu.abilist64"))
         assertNull(read("sys.boot_completed"))
         assertNull(read("ro.product.cpu.abilist32"))
+        assertNull(read("sys.boot_completed", eager))
+        assertEquals("true", read("servicemanager.ready", eager))
+        assertEquals("arm64-v8a", read("ro.product.cpu.abilist64", eager))
+        for (key in listOf("ro.zygote.disable_gl_preload", "config.disable_renderscript",
+            "log.tag.Zygote", "log.tag.Resources")) {
+            assertNull(read(key))
+            assertEquals(if (key.startsWith("log.tag")) "I" else "true", read(key, eager))
+        }
+        assertThrows(IllegalArgumentException::class.java) { GuestRegistry.snapshot(pid, msg, preload = true) }
         assertThrows(LayoutError::class.java) { GuestRegistry.snapshot(pid, msg.replace("120", "222"), true) }
     }
 
@@ -411,6 +423,65 @@ class FrameworkTrialTest {
                 if (image == "plugin-missing-edge")
                     assertTrue("libadbconnection_client.so needs libclient_fixture.so" in lines)
                 assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
+            }
+        }
+    }
+
+    @Test fun eagerInputsStayReadOnlyAndOutsideTheBootClassPath() {
+        for (image in listOf("eager.erofs", "eager.ext4")) {
+            withFramework(image) { framework, root, lines, _ ->
+                val active = framework.prepare(TrialSource.X100, preload = true)
+                assertTrue(ConscryptJni.JAR in active && StatsJni.JAR in active && ConnectivityJni.T_JAR in active)
+                assertFalse(active.any { "android.test.base" in it || "androidx.window" in it })
+                val config = File(root, "$APP_CONFIG/ld.config.txt").readText()
+                assertTrue("namespace.com_android_conscrypt.visible = true" in config)
+                assertTrue("namespace.com_android_conscrypt.isolated = true" in config)
+                assertTrue("namespace.com_android_conscrypt.link.default.shared_libs = libjavacrypto.so" in config.lines())
+                assertFalse("allow_all" in config || "vendor" in config)
+                assertTrue("Preload · /system/etc/preloaded-classes · 4 entries · read back" in lines)
+                assertTrue("Preload · 2 font configs · 2 fonts · 1 hyphenation files" in lines)
+                assertTrue(lines.any { "5 additional framework JARs" in it })
+                for (path in listOf(PreloadInputs.CLASSES, ConscryptJni.PATH, "/system/lib64/libjnigraphics.so",
+                    "/system/lib64/libpreload_fixture.so", "/system/fonts/Example-Regular.ttf", "/system/fonts/Fallback.ttc",
+                    "/system/etc/fonts.xml", "/system/etc/font_fallback.xml", "/system/usr/hyphen-data/hyph-en-us.hyb",
+                    "/system/framework/android.test.base.jar", "/system_ext/framework/androidx.window.extensions.jar")) {
+                    val file = File(root, path)
+                    assertTrue(path, file.isFile)
+                    assertFalse(Files.getPosixFilePermissions(file.toPath()).any { it.name.endsWith("WRITE") })
+                }
+                assertTrue(File(root, PreloadInputs.CLASSES).readText().startsWith("# fixture\n"))
+                for (path in listOf("system/framework/unused.jar", "system/fonts/Linked.otf", "system/fonts/never.bin",
+                    "system/usr/hyphen-data/unrelated.hyb", "system_ext/framework/androidx.window.sidecar.jar"))
+                    assertFalse(Files.exists(File(root, path).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            }
+        }
+    }
+
+    @Test fun lazyAndStandaloneTrialsNeverSelectPreloadInputs() {
+        assertThrows(IllegalArgumentException::class.java) { ArtTrial.linkerConfig(conscryptJni = true) }
+        for (mode in listOf(null, TrialSource.X100)) {
+            withFramework("eager.erofs") { framework, root, lines, _ ->
+                if (mode == null) assertThrows(IllegalArgumentException::class.java) { framework.prepare(preload = true) }
+                framework.prepare(mode)
+                assertFalse(File(root, PreloadInputs.CLASSES).exists())
+                assertFalse(File(root, "system/lib64/libpreload_fixture.so").exists())
+                assertFalse(File(root, "system/fonts").exists())
+                assertFalse(ConscryptJni.NAMESPACE in File(root, "$APP_CONFIG/ld.config.txt").readText())
+                assertFalse(lines.any { it.startsWith("Preload ·") })
+            }
+        }
+    }
+
+    @Test fun eagerPreparationRejectsInvalidInputsBeforeWritingTheLinkerConfig() {
+        for ((image, cause) in listOf("vivo" to "preloaded-classes", "eager-link" to "preloaded-classes",
+            "eager-missing-edge" to "Incomplete app_process64", "eager-program" to "Expected a shared libjnigraphics",
+            "eager-crypto" to ConscryptJni.PATH)) {
+            withFramework("$image.erofs") { framework, root, lines, _ ->
+                val error = assertThrows(LayoutError::class.java) { framework.prepare(TrialSource.X100, true) }
+                assertTrue(error.message, cause in error.message.orEmpty())
+                assertFalse("outside" in error.message.orEmpty())
+                assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
+                if (image == "eager-missing-edge") assertTrue(lines.any { "needs libpreload_fixture.so" in it })
             }
         }
     }

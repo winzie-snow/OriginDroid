@@ -12,8 +12,17 @@ internal enum class GuestLookup(val mode: String, val label: String) {
     GRAPHICS("check-graphics", "Graphics lookup"),
     CONNECTIVITY("check-connectivity", "Connectivity lookup"),
     STATSD("check-statsd", "StatsD lookup"),
+    CONSCRYPT("check-conscrypt", "Conscrypt lookup"),
     VIVO("check-vivo-runtime", "Vivo runtime lookup"),
     ART_PLUGIN("check-art-plugin", "ART plugin lookup")
+}
+
+// Zygote warms the security providers during eager startup.
+internal object ConscryptJni {
+    const val NAMESPACE = "com_android_conscrypt"
+    const val JAR = "/apex/com.android.conscrypt/javalib/conscrypt.jar"
+    const val LIB = "libjavacrypto.so"
+    const val PATH = "/apex/com.android.conscrypt/lib64/$LIB"
 }
 
 // android.util.StatsLog loads this JNI library from the boot class path.
@@ -152,6 +161,7 @@ internal object FrameworkTrial {
         val (namespace, library, marker) = when (lookup) {
             GuestLookup.CONNECTIVITY -> Triple(ConnectivityJni.NAMESPACE, ConnectivityJni.T_LIB, "OD30_CONNECTIVITY")
             GuestLookup.STATSD -> Triple(StatsJni.NAMESPACE, StatsJni.LIB, "OD33_STATSD")
+            GuestLookup.CONSCRYPT -> Triple(ConscryptJni.NAMESPACE, ConscryptJni.LIB, "OD35_CONSCRYPT")
             else -> throw IllegalArgumentException("Expected a boot JNI lookup")
         }
         layout(!result.configRejected(), "Guest linker configuration rejected")

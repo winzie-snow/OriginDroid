@@ -94,7 +94,7 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test34")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test35")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
@@ -139,7 +139,7 @@ private fun App(model: GuestModel) {
 
     fun checkImages(document: Uri, inventory: Boolean = false, trial: TrialSource? = null,
                     art: Boolean = false, binder: Boolean = false, framework: Boolean = false,
-                    zygote: Boolean = false) {
+                    zygote: ZygoteMode? = null) {
         if (busy) return
         if (trial != null && (guest.active || guest.stage == Stage.IMPORTING)) return
         val original = firmware ?: return
@@ -159,7 +159,7 @@ private fun App(model: GuestModel) {
                             when {
                                 trial == null -> Inventory.inspect(input.channel, context.cacheDir, show)
                                 original.preview.trialSource != trial ||
-                                    context.packageName != "dev.winzie.origindroid.runtime.test34" ||
+                                    context.packageName != "dev.winzie.origindroid.runtime.test35" ||
                                     android.system.Os.getuid() != android.system.Os.geteuid() ||
                                     android.system.Os.getuid() % 100000 !in 10000..19999 ||
                                     !android.os.Process.is64Bit() || "arm64-v8a" !in Build.SUPPORTED_64_BIT_ABIS ->
@@ -171,9 +171,9 @@ private fun App(model: GuestModel) {
                                     val client = if (binder) context.assets.open("origin-binder").use {
                                         it.readBytes()
                                     } else null
-                                    val supervisor = if (zygote) context.assets.open("origin-zygote").use {
-                                        it.readBytes()
-                                    } else null
+                                    val supervisor = zygote?.let { mode ->
+                                        ZygoteRequest(mode, context.assets.open("origin-zygote").use { it.readBytes() })
+                                    }
                                     Arm64Trial.run(input.channel, context.noBackupFilesDir, trial,
                                         File(context.applicationInfo.nativeLibraryDir), show, probe, client, framework, supervisor)
                                 }
@@ -277,9 +277,11 @@ private fun App(model: GuestModel) {
                                 } else if (selected != null) {
                                     firmware?.preview?.trialSource?.let { source ->
                                         val available = !guest.active && guest.stage != Stage.IMPORTING
-                                        Text("The Zygote test runs the framework checks first. It then starts the guest’s 64-bit Zygote, watches its two private sockets and stops it. No apps or launcher start. Allow 12 GB free and keep this screen open.")
+                                        Text("Run the preload test to load guest classes and resources before checking both Zygote sockets. The original Zygote test defers preload. Both run the framework checks first and stop before app launch. Keep this screen open with 12 GB free.")
                                         if (!available) Text("Finish importing or stop Android 13 first.")
-                                        Button(onClick = { selected?.let { checkImages(it, trial = source, binder = true, framework = true, zygote = true) } },
+                                        Button(onClick = { selected?.let { checkImages(it, trial = source, binder = true, framework = true, zygote = ZygoteMode.EAGER) } },
+                                            enabled = !busy && available) { Text("Run preload test") }
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source, binder = true, framework = true, zygote = ZygoteMode.LAZY) } },
                                             enabled = !busy && available) { Text("Run Zygote test") }
                                         OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source, binder = true, framework = true) } },
                                             enabled = !busy && available) { Text("Run framework test") }

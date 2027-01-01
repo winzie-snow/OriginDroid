@@ -32,12 +32,14 @@ internal object ArtTrial {
     // The dir rules match the executable, not library search locations.
     // Bionic can keep /proc/self/exe when realpath fails in the trial root.
     fun linkerConfig(binder: Boolean = false, extra: List<String> = emptyList(),
-                     connectivityImports: Set<String>? = null, statsJni: Boolean = false): String = buildString {
+                     connectivityImports: Set<String>? = null, statsJni: Boolean = false,
+                     conscryptJni: Boolean = false): String = buildString {
         val ns = ConnectivityJni.NAMESPACE
         val additional = buildList {
             add("com_android_art")
             if (connectivityImports != null) add(ns)
             if (statsJni) add(StatsJni.NAMESPACE)
+            if (conscryptJni) add(ConscryptJni.NAMESPACE)
         }
         appendLine("dir.art = ${DALVIK.substringBeforeLast('/')}")
         if (binder) appendLine("dir.art = /system/bin")
@@ -51,16 +53,17 @@ internal object ArtTrial {
         appendLine("namespace.com_android_art.visible = true")
         appendLine("namespace.com_android_art.links = default")
         appendLine("namespace.com_android_art.link.default.shared_libs = ${coreJni.joinToString(":")}")
-        if (statsJni) {
-            // ART already uses libstatssocket in default. Route only the JNI
-            // root there so both callers share a single copy of its dependencies.
+        // Both modules already have a directory on the guest default path.
+        // Expose only the checked JNI root to the corresponding boot JAR.
+        fun bootNamespace(name: String, lib: String) {
             require(binder)
-            val stats = "namespace.${StatsJni.NAMESPACE}"
-            appendLine("$stats.isolated = true")
-            appendLine("$stats.visible = true")
-            appendLine("$stats.links = default")
-            appendLine("$stats.link.default.shared_libs = ${StatsJni.LIB}")
+            appendLine("namespace.$name.isolated = true")
+            appendLine("namespace.$name.visible = true")
+            appendLine("namespace.$name.links = default")
+            appendLine("namespace.$name.link.default.shared_libs = $lib")
         }
+        if (statsJni) bootNamespace(StatsJni.NAMESPACE, StatsJni.LIB)
+        if (conscryptJni) bootNamespace(ConscryptJni.NAMESPACE, ConscryptJni.LIB)
         if (connectivityImports != null) {
             require(binder && ConnectivityJni.DIR !in extra)
             require(connectivityImports.all { TrialElf.libraryName.matches(it) })

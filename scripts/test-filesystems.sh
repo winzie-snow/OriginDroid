@@ -74,6 +74,9 @@ record("libclient_fixture.so",["libadbconnection_client.so","libm.so"])
 record("vivo-runtime.elf",["libandroid_runtime.so","libvivo_fixture.so","libc.so"])
 record("vivo-dep.elf",["libvivo_runtime.so","libfixture_ext.so","libm.so"])
 record("vivo-linked.elf",["libandroid_runtime.so","libbinder.so","libc.so","libvivo_runtime.so"],b"/system/bin/linker64")
+record("javacrypto.elf",["libnativehelper.so","libpreload_fixture.so","libc.so"])
+record("jnigraphics.elf",["libandroid.so","libpreload_fixture.so"])
+record("preload-edge.elf",["libjnigraphics.so","libm.so"])
 # The stats dependency is deliberately absent from system/lib64. The
 # generated library reaches a second module file and then a system file.
 record("stats/lib64/libstatspull.so",["libstatssocket.so","libc.so"])
@@ -330,6 +333,45 @@ cp "$dir/probe.elf" "$extlib"
 cp "$dir/probe.elf" "$vivo/system/lib64/libvivo_unused.so"
 mkfs.erofs -zlz4 "$dir/vivo.erofs" "$vivo"
 mke2fs -q -t ext4 -b 4096 -d "$vivo" -F "$dir/vivo.ext4" 16384
+
+# A verified graph with eager-only data plus unrelated and linked files.
+eager="$dir/eager"
+cp -a "$vivo" "$eager"
+system="$eager/system"
+crypto="$system/apex/com.android.conscrypt/lib64"
+mkdir -p "$crypto" "$system/fonts" "$system/usr/hyphen-data"
+cp "$dir/javacrypto.elf" "$crypto/libjavacrypto.so"
+cp "$dir/jnigraphics.elf" "$system/lib64/libjnigraphics.so"
+cp "$dir/preload-edge.elf" "$system/lib64/libpreload_fixture.so"
+classes="$system/etc/preloaded-classes"
+printf '%s\n' '# fixture' 'android.os.Parcel' 'android.R$id' '[B' '[Landroid.net.Uri;' > "$classes"
+for jar in android.hidl.base-V1.0-java android.hidl.manager-V1.0-java android.test.base org.apache.http.legacy unused; do
+    cp "$system/framework/framework.jar" "$system/framework/$jar.jar"
+done
+cp "$system/framework/framework.jar" "$eager/system_ext/framework/androidx.window.extensions.jar"
+ln -s /outside/private "$eager/system_ext/framework/androidx.window.sidecar.jar"
+printf '<familyset/>' > "$system/etc/fonts.xml"
+cp "$system/etc/fonts.xml" "$system/etc/font_fallback.xml"
+printf 'test' > "$system/fonts/Example-Regular.ttf"
+printf 'test' > "$system/fonts/Fallback.ttc"
+printf 'test' > "$system/fonts/never.bin"
+ln -s /outside/private "$system/fonts/Linked.otf"
+printf 'test' > "$system/usr/hyphen-data/hyph-en-us.hyb"
+printf 'test' > "$system/usr/hyphen-data/unrelated.hyb"
+mkfs.erofs -zlz4 "$dir/eager.erofs" "$eager"
+mke2fs -q -t ext4 -b 4096 -d "$eager" -F "$dir/eager.ext4" 16384
+rm "$system/lib64/libpreload_fixture.so"
+mkfs.erofs -zlz4 "$dir/eager-missing-edge.erofs" "$eager"
+cp "$dir/preload-edge.elf" "$system/lib64/libpreload_fixture.so"
+cp "$dir/probe.elf" "$system/lib64/libjnigraphics.so"
+mkfs.erofs -zlz4 "$dir/eager-program.erofs" "$eager"
+cp "$dir/jnigraphics.elf" "$system/lib64/libjnigraphics.so"
+mv "$crypto/libjavacrypto.so" "$system/lib64/"
+mkfs.erofs -zlz4 "$dir/eager-crypto.erofs" "$eager"
+rm "$classes"
+ln -s /outside/private "$classes"
+mkfs.erofs -zlz4 "$dir/eager-link.erofs" "$eager"
+
 cp "$dir/vivo-linked.elf" "$vivo/system/bin/app_process64"
 mkfs.erofs -zlz4 "$dir/vivo-linked.erofs" "$vivo"
 cp "$stats/system/bin/app_process64" "$vivo/system/bin/app_process64"

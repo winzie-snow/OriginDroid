@@ -6,6 +6,8 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 
 internal const val ZYGOTE_PROBE = "/system/bin/origin-zygote"
+internal enum class ZygoteMode { LAZY, EAGER }
+internal class ZygoteRequest(val mode: ZygoteMode, val supervisor: ByteArray)
 
 // Only the verified PD2309 Zygote trial requests this extra native root.
 internal object VivoRuntime {
@@ -46,8 +48,8 @@ internal object ZygotePlugin {
         "/apex/com.android.art/lib64/$CLIENT")
 }
 
-/** Observe the real lazy Zygote's two listens without sending any commands.
- * Android init scripts, preload, fork requests and system_server are out of scope. */
+/** Observe the two listeners after lazy or eager startup. No command
+ * client, init scripts, fork requests or system_server in either mode. */
 internal object ZygoteTrial {
     private val spaces = Regex("""\s+""")
     private val end = Regex("""OD31_(SIGNAL|EXIT) ([0-9]{1,3})""")
@@ -72,35 +74,41 @@ internal object ZygoteTrial {
         }
     }
 
-    fun command(loader: File, guest: TrialRoot, session: File, jars: List<String>): ProcessBuilder {
+    fun command(loader: File, guest: TrialRoot, session: File, jars: List<String>, preload: Boolean): ProcessBuilder {
         FrameworkTrial.validate(jars)
         // The existing loader's --init session enables its userspace mount
         // table and virtual IDs. PID 1 is the fixed observer, never /init.
         val args = listOf(loader.absolutePath, "-r", guest.root.absolutePath, "--init", "--owners",
             "-b", "/dev/urandom:/dev/urandom:ro", "-b", File(guest.root, APP_CONFIG).absolutePath + ":/linkerconfig:ro") +
-            FrameworkTrial.sessionBinds(guest, session) + listOf("--", ZYGOTE_PROBE)
+            FrameworkTrial.sessionBinds(guest, session) + listOf("--", ZYGOTE_PROBE) +
+            if (preload) listOf("--eager-preload") else emptyList()
         return ProcessBuilder(args).directory(guest.root).apply {
             ArtTrial.environment(environment(), jars.joinToString(":"))
         }
     }
 
-    private val stages = listOf(
-        "OD31_BOUND" to "private sockets bound, unlinked and initially idle",
-        "OD31_CHILD" to "guest child created",
-        "OD31_PRIMARY" to "primary socket listening",
-        "OD31_POOL" to "USAP socket listening",
-        "OD31_STABLE" to "both listeners observed for one second",
-        "OD31_REAPED" to "child stopped and reaped"
-    )
+    private fun stages(preload: Boolean) = buildList {
+        add("OD31_BOUND" to "private sockets bound, unlinked and initially idle")
+        if (preload) add("OD35_EAGER" to "supervisor selected eager preload")
+        add("OD31_CHILD" to "guest child created")
+        if (preload) {
+            add("OD35_CLASSES" to "preloaded-classes read and closed")
+            add("OD35_RESOURCES" to "framework-res.apk open observed")
+        }
+        add("OD31_PRIMARY" to "primary socket listening")
+        add("OD31_POOL" to "USAP socket listening")
+        add("OD31_STABLE" to "both listeners observed for one second")
+        add("OD31_REAPED" to "child stopped and reaped")
+    }
 
-    fun checkpoints(text: String, report: MutableList<String>) {
-        for ((row, stage) in text.lineSequence().zip(stages.asSequence())) {
+    fun checkpoints(text: String, report: MutableList<String>, preload: Boolean = false) {
+        for ((row, stage) in text.lineSequence().zip(stages(preload).asSequence())) {
             if (row != stage.first) break
             report += "Zygote · ${stage.second}"
         }
     }
 
-    fun verify(result: TrialResult) {
+    fun verify(result: TrialResult, preload: Boolean = false) {
         layout(!result.configRejected(), "Zygote · guest linker configuration rejected")
         if (result.exit != 0) {
             val reason = when (result.exit) {
@@ -123,13 +131,16 @@ internal object ZygoteTrial {
                     }
                 }
                 66 -> "unexpected listener state"
-                67 -> "listener startup timed out"
+                67 -> if (preload) "eager startup timed out before stable listeners" else "listener startup timed out"
                 68 -> "could not confirm guest child cleanup"
+                69 -> "could not observe the two private preload files"
+                70 -> "primary listener without a confirmed class list read and close"
+                71 -> "primary listener without a confirmed framework resource APK open"
                 else -> "supervisor · ${result.hint()}"
             }
             throw LayoutError("Zygote · $reason")
         }
-        layout(result.text == stages.joinToString("") { it.first + "\n" },
+        layout(result.text == stages(preload).joinToString("") { it.first + "\n" },
             "Zygote · missing or unexpected listener evidence")
     }
 }

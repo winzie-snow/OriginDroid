@@ -278,6 +278,9 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "check-statsd"))
         return check_boot_jni("com_android_os_statsd", "libstats_jni.so",
             "/apex/com.android.os.statsd/lib64/libstats_jni.so", "OD33_STATSD");
+    if (argc == 2 && !strcmp(argv[1], "check-conscrypt"))
+        return check_boot_jni("com_android_conscrypt", "libjavacrypto.so",
+            "/apex/com.android.conscrypt/lib64/libjavacrypto.so", "OD35_CONSCRYPT");
     // Read with the staged Android libc. A sent message alone is insufficient.
     if (argc == 2 && !strcmp(argv[1], "read-ready")) {
         char value[PROP_VALUE_MAX] = {0};
