@@ -71,7 +71,7 @@ def check_messages(root):
 def smoke_registry(loader, fs):
     command = "/system/bin/servicemanager"
     binary = fs / command[1:]
-    subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "tests/guest_manager.c", "-o", binary],
+    subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "tests/guest_manager.c", "-ldl", "-o", binary],
                    check=True)
     binary.chmod(0o400)
     label = fs / "proc/thread-self/attr/current"
@@ -99,7 +99,20 @@ def smoke_registry(loader, fs):
                 client.sendall(b"u:r:origindroid_reader:s0 u:object_r:service_manager_service:s0 1 1")
                 assert client.recv(80) == b"0 ffffffff 0 ffffffff 1 0"
                 assert worker.wait(timeout=4) == 57
-                assert worker.stdout.read() == f"OD23_AV {os.getpid()} DENIED\n"
+                assert worker.stdout.read() == f"OD23_AV {os.getpid()} DENIED\nOD29_REJECT READER_ADD\n"
+        # The table never changes the initial manager or client checks.
+        table = fs / "framework-linkerconfig/other-services"
+        table.parent.mkdir(exist_ok=True)
+        table.write_text("u:object_r:activity_service:s0\n")
+        table.chmod(0o400)
+        with policy_server(helper, fs) as (worker, path):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+                client.settimeout(4)
+                client.connect(str(path))
+                client.sendall(b"u:r:origindroid_reader:s0 u:object_r:activity_service:s0 1 2")
+                assert client.recv(80) == b"0 ffffffff 0 ffffffff 1 0"
+                assert worker.wait(timeout=4) == 57
+                assert worker.stdout.read() == f"OD23_AV {os.getpid()} DENIED\nOD29_REJECT READER_FIND\n"
     finally:
         own.unlink()
     receiver = build_receiver(fs.parent)
@@ -133,10 +146,10 @@ def smoke_registry(loader, fs):
                 assert worker.poll() is None
                 worker.kill()
                 assert worker.stdout.read() == "".join(
-                    f"OD23_AV {server.pid} {op}\n" for op in ("ADD", "LIST", "FIND"))
+                    f"OD23_AV {server.pid} {op}\n" for op in ("ADD", "LIST", "FIND", "DENY_FIND 1", "FIND"))
             finally:
                 server.kill()
-    print("Private registry transport, client Binder context and three decisions verified.")
+    print("Private registry transport, reader identity, zero-bit denial and subsequent manager find verified.")
     # Only the guest should see this file as owned by init.
     area = fs / "dev/__properties__"
     area.write_text("fixture")

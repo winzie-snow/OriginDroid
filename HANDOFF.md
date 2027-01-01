@@ -4,6 +4,20 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.29 · Private registry lookups
+
+**0.28 phone result.** The PD2309 framework trial verified the original 247 dependencies and 10 additional libraries for the graphics path. The separate process opened libandroid.so and resolved both hardware-buffer conversions and ANativeWindow_fromSurface. The 51 boot JARs and private manager checks passed again. During app_process64 startup the policy helper sent a denial and exited 57. The supervisor ended the trial. The preview also reported a Trace JNI error and a missing /proc/self/cmdline. It did not identify the denied request, establish whether Java main ran or give an independent tool exit.
+
+**Working diagnosis.** [Android 15 service lookup](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-cts-15.0_r2/cmds/servicemanager/ServiceManager.cpp#387) checks find access even when a service has no registered binder. [The access check](https://android.googlesource.com/platform/frameworks/native/+/master/cmds/servicemanager/Access.cpp#166) uses a service label. A lookup for another service could therefore have ended the earlier trial. Several names can have the same label. The target of the 0.28 denial remains unknown.
+
+**Change.** Only the framework trial stages a read-only table of non-manager object types from the verified platform mapping. After the manager add and the reader list and find checks, an exact private-reader find for a type on this table gets zero allowed bits. The helper stays up to answer subsequent manager requests. Other denials still stop the trial. The original grants, manager credentials, one class, enforcing response, 24-query limit and host permissions are unchanged. There are no added services or host Binder connections.
+
+**Evidence.** Preserve the verified registration transcript. Later events must refer to that same manager and can only be manager finds or indexed denials in the table. Cached decisions need no extra event. The preview groups denied lookups using common service names or generic descriptions. A terminal denial reports a request category. The framework tool alone sees a read-only /proc/self/cmdline containing its fixed guest executable name and a NUL terminator. No host command, challenge or environment is included. An interruption reports the last ordered Java checkpoint. Passing still requires Trace.isEnabled(), the other guest checks, a fresh Parcel result, a live manager response and exit zero.
+
+**Synthetic coverage.** Native tests check rejected lookups and a subsequent manager find on the private test transport. JVM tests check the table, order, bounds, process identity and command construction. Generated EROFS and ext4 filesystems exercise the read-only inputs. None executes phone firmware.
+
+**0.29 phone test pending.** Keep the working 0.5 installation and allow 12 GB free. In the separate .test29 build select the repaired PD2309 ZIP in Firmware and tap **Run framework test**. Keep it open. Review **Copy preview** from **Starting app_process64** onward, or capture an earlier stop. Include any denied lookup, last checkpoint and diagnostics. No init, Zygote, system_server or launcher starts.
+
 ## 0.28 · Framework graphics lookup
 
 **0.27 phone result.** The PD2309 system contained both requested libraries, including `libstagefright_bufferpool@2.0.1.so`. The tool checked 247 libraries (44 versioned), the linker listing, 22 boot fragments and 51 API 35 JARs. The guest manager registered and answered a private client. The tool then exited 134 before `OriginFramework.main`. The fatal message named `AHardwareBuffer_fromHardwareBuffer`. A Java error also named `Trace.nativeIsTagEnabled`. The preview groups errors by priority, so line order alone cannot establish which failed first.
@@ -16,7 +30,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Synthetic coverage.** The host probe checks a malformed library, each missing export and a library whose functions would trap if called. Generated EROFS and ext4 images include a dependency reachable only through the new library and a cycle. EROFS variants cover an existing link, a symlink and a wrong ABI with an alternate copy on system_ext. These checks cannot establish a phone result.
 
-**0.28 phone test pending.** Keep 0.5, install the separate .test28 APK with 12 GB free and select the repaired PD2309 ZIP in Firmware. Use **Run framework test**, keep the app open and review **Copy preview** from **Preparing Android framework** onward. Include an earlier stop if present. No init, Zygote, system_server or launcher starts.
+**Historical 0.28 steps.** See 0.29 for the result. Keep 0.5, install the separate .test28 APK with 12 GB free and select the repaired PD2309 ZIP in Firmware. Use **Run framework test**, keep the app open and review **Copy preview** from **Preparing Android framework** onward. Include an earlier stop if present. No init, Zygote, system_server or launcher starts.
 
 ## 0.27 · Three-part library versions
 
@@ -400,7 +414,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the graphics lookup, Android 15 framework tool and Java Binder lookup in 0.28. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the private registry decisions, framework startup and Java Binder lookup in 0.29. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

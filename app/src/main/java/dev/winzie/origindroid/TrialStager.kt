@@ -296,6 +296,17 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         report += "Guest service client · ARM64 · ${dependencies.size} libraries checked"
     }
 
+    fun prepareFrameworkLookups(): List<String> {
+        val labels = output("/system/etc/selinux/plat_service_contexts")
+        layout(labels.isFile && labels.length() in 1..1048576L, "Missing staged service mappings")
+        val targets = RegistryPolicy.stageNegativeFinds(labels.readText(), ::writeBytes)
+        // Expose only the fixed guest argv[0]. Do not copy the loader command
+        // line, the host app's identity, temporary paths or the challenge.
+        writeBytes("/$APP_CONFIG/cmdline", (APP_PROCESS + "\u0000").toByteArray(Charsets.US_ASCII))
+        report += "Framework · private process name staged · ${targets.size} other service mappings · access denied by default"
+        return targets
+    }
+
     fun publishReady(loader: String, received: String, framework: Boolean = false) {
         writeBytes("/dev/__properties__", GuestRegistry.snapshot(loader, received, framework))
     }

@@ -58,6 +58,9 @@ class FrameworkTrialTest {
         assertEquals(APP_PROCESS, args[args.indexOf("--") + 1])
         assertEquals(listOf("-cp", PROBE_PATH, "/system/bin", "OriginFramework", nonce), args.takeLast(5))
         assertTrue(File(session, "binderfs").absolutePath + ":/dev/binderfs" in args)
+        assertTrue(File(root.root, "$APP_CONFIG/cmdline").absolutePath + ":/proc/self/cmdline:ro" in args)
+        assertFalse(pre.command().any { "cmdline" in it })
+        assertFalse(FrameworkTrial.graphicsCommand(tool, root).command().any { "cmdline" in it })
         assertTrue("--owners" in args && "--host-user" in args)
         assertFalse(args.any { it in setOf("--service-trial", "--init", "--zygote", "--start-system-server",
             "--application", "su", "/dev/binder") || it.startsWith("/proc:") || it.startsWith("/sys:") })
@@ -126,6 +129,11 @@ class FrameworkTrialTest {
         }
         assertTrue("Trace.isEnabled()" in stop.message.orEmpty())
         assertTrue("libandroid.so" in partial.last())
+        assertTrue("no main entry" in FrameworkTrial.interrupted(nonce, "OD24_TRACE\n"))
+        val interrupted = FrameworkTrial.interrupted(nonce, ok.substringBefore("OD24_FRAMEWORK"))
+        assertTrue("Trace.isEnabled()" in interrupted)
+        assertFalse("passed" in interrupted || "OD24_" in interrupted)
+        assertFalse("passed" in FrameworkTrial.interrupted(nonce, ok))
     }
 
     @Test fun privatePropertyReaderCanWalkAllSiblingAndParentLinks() {
@@ -166,7 +174,7 @@ class FrameworkTrialTest {
         assertThrows(LayoutError::class.java) { GuestRegistry.snapshot(pid, msg.replace("120", "222"), true) }
     }
 
-    private fun withFramework(image: String, check: (TrialStager.Framework, File, List<String>) -> Unit) {
+    private fun withFramework(image: String, check: (TrialStager.Framework, File, List<String>, TrialStager) -> Unit) {
         val path = System.getenv("ORIGIN_FS_FIXTURES")
         assumeTrue(!path.isNullOrBlank())
         val fixtures = File(requireNotNull(path))
@@ -181,7 +189,7 @@ class FrameworkTrialTest {
                 stager.prepareBinder(tree, File(fixtures, "probe.elf").readBytes())
                 stager.prepareManager(tree, "fixture".toByteArray())
                 assertFalse(File(guest.root, APP_PROCESS).exists())
-                check(stager.Framework(tree, null), guest.root, lines)
+                check(stager.Framework(tree, null), guest.root, lines, stager)
             }
         }
         assertTrue(base.listFiles()!!.isEmpty())
@@ -192,7 +200,7 @@ class FrameworkTrialTest {
     private val checked = "Checked ARM64 ELF · /system/lib64/$pool"
 
     @Test fun neverSubstitutesAnOlderLibraryOrFollowsAnImageSymlink() {
-        withFramework("codec-symlink.erofs") { framework, root, lines ->
+        withFramework("codec-symlink.erofs") { framework, root, lines, _ ->
             val failure = assertThrows(LayoutError::class.java) { framework.nativeFiles() }
             assertEquals("Incomplete app_process64 library set", failure.message)
             assertTrue(request in lines)
@@ -205,13 +213,13 @@ class FrameworkTrialTest {
     }
 
     @Test fun reuseLinkedGraphicsLibraryAndRejectSymlinksOrWrongAbiEvenWithExtensionCopy() {
-        withFramework("graphics-linked.erofs") { framework, root, lines ->
+        withFramework("graphics-linked.erofs") { framework, root, lines, _ ->
             framework.nativeFiles()
             assertTrue(lines.any { "libandroid.so" in it && "already linked" in it })
             assertTrue(File(root, "/system/lib64/libgraphics_fixture.so").isFile)
         }
         for ((variant, cause) in listOf("symlink" to "Missing regular guest file", "wrong-abi" to "Expected an ARM64")) {
-            withFramework("graphics-$variant.erofs") { framework, root, lines ->
+            withFramework("graphics-$variant.erofs") { framework, root, lines, _ ->
                 val error = assertThrows(LayoutError::class.java) { framework.nativeFiles() }
                 assertTrue(cause in error.message.orEmpty() && "libandroid.so" in error.message.orEmpty())
                 assertFalse(File(root, "/system_ext/lib64/libandroid.so").exists())
@@ -223,7 +231,7 @@ class FrameworkTrialTest {
 
     @Test fun stageVerifiedModulesExtensionAndBootJarsOnBothFilesystems() {
         for (format in listOf("erofs", "ext4")) {
-            withFramework("modules.$format") { framework, root, lines ->
+            withFramework("modules.$format") { framework, root, lines, _ ->
                 assertFalse(File(root, "/system/lib64/libandroid.so").exists())
                 framework.nativeFiles()
                 assertTrue("libandroid_runtime.so needs android.hardware.camera.device@3.2.so" in lines)
@@ -249,6 +257,26 @@ class FrameworkTrialTest {
                 }
                 assertFalse(File(root, "/system/bin/init").exists())
                 assertFalse(File(root, "/dev/__properties__").exists())
+            }
+        }
+    }
+
+    @Test fun frameworkStagesOnlyArgvZeroAndOtherPlatformTypesAsReadOnlyFiles() {
+        for (format in listOf("erofs", "ext4")) {
+            withFramework("modules.$format") { framework, root, lines, stager ->
+                val config = File(root, APP_CONFIG)
+                val cmdline = File(config, "cmdline")
+                val types = File(config, "other-services")
+                assertFalse(cmdline.exists() || types.exists())
+                framework.nativeFiles()
+                assertEquals(listOf("default mapping"), stager.prepareFrameworkLookups())
+                assertEquals(APP_PROCESS + "\u0000", cmdline.readText())
+                assertEquals("u:object_r:default_android_service:s0\n", types.readText())
+                for (file in listOf(cmdline, types)) {
+                    assertFalse(Files.getPosixFilePermissions(file.toPath()).any { it.name.endsWith("WRITE") })
+                }
+                assertFalse(File(root, "proc/self/cmdline").exists())
+                assertFalse(lines.any { "u:object_r:" in it })
             }
         }
     }

@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test28")
-    assert declares("OriginDroid Test 0.28") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test29")
+    assert declares("OriginDroid Test 0.29") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -37,9 +37,11 @@ with ZipFile(sys.argv[1]) as apk:
     assert b"OD22_MANAGER " in loader
     assert b"sys/fs/selinux/access" in loader
     assert all(s in engine for s in (b"--trial-policy", b"--trial-registry-driver", b"OD23_POLICY",
+                                     b"framework-linkerconfig/other-services", b"DENY_FIND", b"OD29_REJECT",
                                      b"u:r:origindroid_reader:s0", b"u:object_r:service_manager_service:s0"))
     assert b"--trial-binderd" in engine and b"--trial-ready" in engine and b"OD22_LISTEN" in engine
-    assert not any(p.endswith(("/servicemanager", "/system/bin/service", "/__properties__")) for p in entries)
+    assert not any(p.endswith(("/servicemanager", "/system/bin/service", "/__properties__",
+                               "/other-services", "/cmdline", "/plat_service_contexts")) for p in entries)
     binder = apk.read("assets/origin-binder")
     assert b"__system_property_get" in binder and b"read-ready" in binder
     assert all(s in binder for s in (b"check-graphics", b"libdl.so", b"dlopen", b"dlsym", b"libandroid.so",
@@ -68,6 +70,8 @@ with ZipFile(sys.argv[1]) as apk:
                    b"/system/bin/service", b"etc/init/servicemanager.rc", b"Guest service list",
                    b"OD22_READ", b"Registry test passed",
                    b"OD23_AV", b"client list and find verified", b"class/service_manager",
+                   b"DENY_FIND", b"reader find denied", b"OD29_REJECT", b":/proc/self/cmdline:ro",
+                   b"Framework interrupted", b"framework-linkerconfig/other-services",
                    b"Platform labels", b"manager add verified",
                    b"/system/bin/bootstrap/linker64", b"/system/lib64/bootstrap",
                    b"dir.manager = /system/bin", b":/linkerconfig:ro", b"PT_INTERP",

@@ -112,5 +112,19 @@ with tempfile.TemporaryDirectory() as directory:
         assert override.split() == [hashlib.sha256(b"bootstrap").hexdigest(), path]
         assert normal == guest("/system/bin/sha256sum", path)
         print("Service-only config bind passed. Other processes retain the original config.")
+        config = fs / "framework-linkerconfig"
+        config.mkdir()
+        cmdline = config / "cmdline"
+        value = b"/system/bin/app_process64\0"
+        cmdline.write_bytes(value)
+        cmdline.chmod(0o400)
+        (fs / "proc/self").mkdir(parents=True, exist_ok=True)
+        output = subprocess.check_output(
+            [loader, "-r", fs, "--host-user", "-b", str(config) + ":/linkerconfig:ro",
+             "-b", str(cmdline) + ":/proc/self/cmdline:ro", "--", "/system/bin/sha256sum", "/proc/self/cmdline"],
+            cwd=fs, timeout=10, text=True, env={"LD_LIBRARY_PATH": "/apex/sample/lib64:/system/lib64"})
+        assert output.split() == [hashlib.sha256(value).hexdigest(), "/proc/self/cmdline"]
+        assert not (fs / "proc/self/cmdline").exists()
+        print("Single-file guest cmdline bind exposes only the fixed argv[0].")
         smoke_binder(engine, loader, fs)
         smoke_registry(loader, fs)

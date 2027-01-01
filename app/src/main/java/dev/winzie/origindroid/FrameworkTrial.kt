@@ -133,6 +133,7 @@ internal object FrameworkTrial {
             require(validNonce.matches(nonce))
             validate(jars)
             args += listOf("--owners", "-b", File(session, "binderfs").absolutePath + ":/dev/binderfs",
+                "-b", File(guest.root, "$APP_CONFIG/cmdline").absolutePath + ":/proc/self/cmdline:ro",
                 "--", APP_PROCESS, "-Xbootclasspath:$cp", "-Xbootclasspath-locations:$cp",
                 "-Ximage:/system/non-existent/boot.art", "-Xnoimage-dex2oat",
                 "-Djava.io.tmpdir=/data/local/tmp", "-cp", PROBE_PATH,
@@ -154,21 +155,34 @@ internal object FrameworkTrial {
         }
     }
 
-    fun verify(nonce: String, result: TrialResult, report: MutableList<String>) {
+    private val stages = listOf("OriginFramework.main", "guest mappings including libandroid.so", "Trace.isEnabled()",
+        "API 35 and ZygoteInit class", "Parcel round trip", "Java service lookup and ping")
+
+    private fun markers(nonce: String, text: String): Pair<Int, Boolean> {
         require(validNonce.matches(nonce))
-        val markers = result.text.lines().filter { it.startsWith("OD24_") }
+        val markers = text.lines().filter { it.startsWith("OD24_") }
         val expected = listOf("OD24_ENTER", "OD24_MAPPINGS", "OD24_TRACE", "OD24_FRAMEWORK", "OD24_PARCEL",
             "OD24_OK ${nonce.reversed()} android.os.IServiceManager")
-        val stages = listOf("OriginFramework.main", "guest mappings including libandroid.so", "Trace.isEnabled()",
-            "API 35 and ZygoteInit class", "Parcel round trip",
-            "Java service lookup and ping")
         var seen = 0
         while (seen < expected.size && markers.getOrNull(seen) == expected[seen]) seen++
+        return seen to (markers == expected)
+    }
+
+    // A different child may stop the session before the tool exits. Retain
+    // the last ordered stdout checkpoint without treating it as a pass.
+    fun interrupted(nonce: String, text: String): String {
+        val seen = markers(nonce, text).first
+        val last = stages.getOrNull(seen - 1) ?: "no main entry marker"
+        return "Framework interrupted · last checkpoint · $last"
+    }
+
+    fun verify(nonce: String, result: TrialResult, report: MutableList<String>) {
+        val (seen, exact) = markers(nonce, result.text)
         for (i in 0 until minOf(stages.lastIndex, seen)) report += "Framework · ${stages[i]} confirmed"
         val stage = stages.getOrNull(seen) ?: "process exit"
         layout(result.exit == 0, "app_process64 · $stage · ${result.hint()}")
         layout(!result.configRejected(), "app_process64 · linker configuration rejected")
-        layout(markers == expected, "app_process64 · $stage · missing or unexpected evidence")
+        layout(exact, "app_process64 · $stage · missing or unexpected evidence")
         report += "Java Binder · manager [android.os.IServiceManager] · ping answered"
         report += "Framework test passed · app_process64 tool exited 0"
     }

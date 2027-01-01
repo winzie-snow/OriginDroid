@@ -53,6 +53,10 @@ static void receive_request(void) {
             assert(data >= mapping && data - mapping <= RANGE - CHALLENGE);
             policy(CLIENT " " OWN " 1 4", 4);
             policy(CLIENT " " TARGET " 1 2", 2);
+            // This service is deliberately absent. A negative decision must
+            // grant no bits and still allow the next genuine manager find.
+            policy(CLIENT " u:object_r:activity_service:s0 1 2", 0);
+            policy(CLIENT " " TARGET " 1 2", 2);
             uint8_t reply[CHALLENGE];
             for (int i = 0; i < CHALLENGE; ++i) reply[i] = ((uint8_t*)data)[CHALLENGE - 1 - i];
             send_command(BC_FREE_BUFFER, &data, sizeof data);

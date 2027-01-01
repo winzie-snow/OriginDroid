@@ -52,7 +52,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                     54 -> "manager credentials unconfirmed"
                     55 -> "invalid policy packet"
                     56 -> "could not send the decision"
-                    57 -> "guest access denied by the registry test policy"
+                    57 -> RegistryPolicy.rejection(result.text)
                     58 -> "query limit reached"
                     else -> result.hint()
                 }
@@ -308,8 +308,8 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         report += "servicemanager · android.os.IServiceManager replied"
     }
 
-    private fun Session.registry(driver: Child, server: Child, policy: Child) {
-        start(BinderStep.REGISTRY).use { client ->
+    private fun Session.registry(driver: Child, server: Child, policy: Child): String {
+        val baseline = start(BinderStep.REGISTRY).use { client ->
             waitFor("Reading the guest service registry") {
                 driver.requireLive()
                 server.requireLive()
@@ -318,10 +318,11 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
             policy.requireLive()
             GuestRegistry.verifyList(client.result(), driver.process.isAlive && server.process.isAlive,
                 "Could not self register" in prefix(kmsg))
-            RegistryPolicy.verify(prefix(server.err), prefix(policy.out), complete = true)
+            prefix(policy.out).also { RegistryPolicy.verify(prefix(server.err), it, complete = true) }
         }
         report += "Guest policy · client list and find verified"
         report += "Guest service list · manager [android.os.IServiceManager] · registration confirmed"
+        return baseline
     }
 
     private fun Session.withPolicy(block: (Child) -> Unit) {
@@ -332,25 +333,45 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         }
     }
 
-    private fun Session.framework(driver: Child, server: Child, policy: Child, jars: List<String>) {
+    private fun Session.framework(driver: Child, server: Child, policy: Child, jars: List<String>,
+                                  baseline: String, targets: List<String>) {
         report += "Starting app_process64 · tool mode"
         log?.drain(diagnostics)
         diagnostics = ArtDiagnostics()
         val nonce = ArtTrial.challenge()
         start(BinderStep.FRAMEWORK, nonce, jars = jars).use { client ->
-            waitFor("Waiting for the guest Android framework", 90) {
-                driver.requireLive()
-                server.requireLive()
-                !client.process.isAlive
+            fun reportDenials() {
+                val denied = RegistryPolicy.verifyFramework(prefix(server.err), baseline, prefix(policy.out), targets)
+                if (denied.isNotEmpty()) {
+                    val mapped = denied.distinct().take(6).joinToString(", ")
+                    report += "Guest policy · reader find denied ×${denied.size} · mappings · $mapped"
+                }
             }
-            policy.requireLive()
-            RegistryPolicy.verify(prefix(server.err), prefix(policy.out), complete = true)
+            try {
+                waitFor("Waiting for the guest Android framework", 90) {
+                    driver.requireLive()
+                    server.requireLive()
+                    !client.process.isAlive
+                }
+                policy.requireLive()
+            } catch (e: LayoutError) {
+                // A timeout can follow a normal denial. Preserve it only if
+                // the complete transcript still checks out for this manager.
+                try {
+                    report += FrameworkTrial.interrupted(nonce, prefix(client.out))
+                    reportDenials()
+                } catch (_: IOException) { /* Preserve the original stop. */ }
+                throw e
+            }
+            reportDenials()
+            report += "Private registry · active through framework tool exit"
             FrameworkTrial.verify(nonce, client.result(), report)
         }
     }
 
     fun manager(linker: ManagerLinker, publish: (String, String) -> Unit,
-                jars: List<String> = emptyList(), prepareClient: () -> Unit) {
+                jars: List<String> = emptyList(), targets: List<String> = emptyList(), prepareClient: () -> Unit) {
+        require(jars.isNotEmpty() || targets.isEmpty())
         session("manager") {
             start(BinderStep.LIST, linker = linker).use { listing ->
                 waitFor("Checking servicemanager libraries") { !listing.process.isAlive }
@@ -390,8 +411,8 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                             RegistryPolicy.verify(prefix(server.err), prefix(policy.out), complete = false)
                             report += "Guest policy · manager add verified"
                             prepareClient()
-                            registry(driver, server, policy)
-                            if (jars.isNotEmpty()) framework(driver, server, policy, jars)
+                            val baseline = registry(driver, server, policy)
+                            if (jars.isNotEmpty()) framework(driver, server, policy, jars, baseline, targets)
                         }
                     }
                 }

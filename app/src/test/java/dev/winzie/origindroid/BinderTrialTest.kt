@@ -103,11 +103,11 @@ class BinderTrialTest {
     @Test fun failureMessagesDoNotExposeTheAppLabelOrTheChallenge() {
         val d = ArtDiagnostics()
         d.stderr("denied scontext=$context tcontext=u:object_r:fixture:s0\nerror: OD20_REPLY $nonce\n" +
-            "error: OD23_AV 1234 DENIED\n")
+            "error: OD23_AV 1234 DENIED\nerror: OD29_REJECT PRIVATE\n")
         val report = d.failure(false).joinToString("\n")
         assertTrue("denied" in report && "[context]" in report)
         assertFalse("fixture" in report || "c22" in report || "OD20_" in report || nonce in report)
-        assertFalse("OD23_" in report || "1234" in report)
+        assertFalse("OD23_" in report || "1234" in report || "OD29_" in report || "PRIVATE" in report)
     }
 
     @Test fun generatedFilesystemsStageTheManagerOnlyAfterTheProbe() {
