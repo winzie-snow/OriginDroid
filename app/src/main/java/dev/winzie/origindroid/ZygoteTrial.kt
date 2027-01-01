@@ -2,8 +2,37 @@
 package dev.winzie.origindroid
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 
 internal const val ZYGOTE_PROBE = "/system/bin/origin-zygote"
+
+// Only the verified PD2309 Zygote trial requests this extra native root.
+internal object VivoRuntime {
+    const val LIB = "libvivo_runtime.so"
+    const val SYSTEM = "/system/lib64/$LIB"
+    const val EXTENSION = "/system_ext/lib64/$LIB"
+
+    fun verify(root: File, result: TrialResult): String {
+        layout(!result.configRejected(), "Guest linker configuration rejected")
+        val error = when (result.exit) {
+            51 -> "Cannot open $LIB · ${result.hint()}"
+            52 -> "No unique mapping for $LIB"
+            53 -> "Unconfirmed JNI_OnLoad origin in $LIB"
+            else -> result.hint()
+        }
+        layout(result.exit == 0, error)
+        val expected = listOf(SYSTEM, EXTENSION).singleOrNull {
+            Files.isRegularFile(File(root, it).toPath(), LinkOption.NOFOLLOW_LINKS)
+        } ?: throw LayoutError("No unique staged $LIB")
+        val marker = result.text.lineSequence().filter { it.startsWith("OD") }.singleOrNull()
+        return when (marker) {
+            "OD34_VIVO JNI $expected" -> "$LIB opened · guest mapping and JNI_OnLoad confirmed"
+            "OD34_VIVO OPEN $expected" -> "$LIB opened · guest mapping confirmed · no JNI_OnLoad export found"
+            else -> throw LayoutError("Missing or unexpected $LIB mapping evidence")
+        }
+    }
+}
 
 // The release runtime opens this plugin by basename in the default namespace.
 // Only its client library may come from the separate adbd module.
@@ -86,6 +115,7 @@ internal object ZygoteTrial {
                     when {
                         status == null || code == null || code !in 0..255 -> "guest stopped before completion"
                         status.groupValues[1] == "SIGNAL" -> "guest stopped by signal $code"
+                        code == 0 -> "guest exited early with code 0 · listener test incomplete"
                         code == 125 -> "guest child setup failed"
                         code == 126 -> "guest execution denied for app_process64"
                         code == 127 -> "guest exec of app_process64 failed"

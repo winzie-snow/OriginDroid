@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 from native_tools import stage
-from test_binder import smoke_art_plugin, smoke_binder, smoke_graphics
+from test_binder import smoke_art_plugin, smoke_binder, smoke_graphics, smoke_vivo_runtime
 from test_zygote import build_zygote, smoke_zygote
 from test_registry import build_policy, build_receiver, check_messages, smoke_registry
 
@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([binary], check=True, timeout=10)
     smoke_graphics(root)
     smoke_art_plugin(root)
+    smoke_vivo_runtime(root)
     subprocess.run(flags + ["tests/guest_fd.c", engine / "src/strings.c", engine / "src/dirent_filter.c",
                             "-o", binary], check=True)
     subprocess.run([binary, root], check=True, timeout=20)

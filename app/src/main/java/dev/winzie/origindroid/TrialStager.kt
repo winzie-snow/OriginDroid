@@ -473,7 +473,34 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             return shared
         }
 
-        fun prepare(zygote: Boolean = false): List<String> {
+        // Match the guest's platform search order. A link is never followed.
+        // If system has no regular copy, check the verified extension directly.
+        private fun stageVivoRuntime(alreadyLinked: Boolean): String {
+            val relative = "lib64/${VivoRuntime.LIB}"
+            val system = tree.find(base + relative)
+            val other = ext.find(extBase + relative)
+            val path = when {
+                system?.regular == true -> VivoRuntime.SYSTEM
+                other?.regular == true -> VivoRuntime.EXTENSION
+                else -> {
+                    fun state(file: DiskNode?) = when {
+                        file == null -> "missing"
+                        file.symlink -> "symlink"
+                        else -> "not regular"
+                    }
+                    throw LayoutError("Vivo runtime · ${VivoRuntime.LIB} · /system/lib64 ${state(system)} · " +
+                        "/system_ext/lib64 ${state(other)}")
+                }
+            }
+            if (!alreadyLinked) {
+                if (path == VivoRuntime.SYSTEM) copy(tree, base + relative, path)
+                else copy(ext, extBase + relative, path)
+            }
+            return path
+        }
+
+        fun prepare(zygoteSource: TrialSource? = null): List<String> {
+            val zygote = zygoteSource != null
             copy(tree, base + "bin/app_process64", APP_PROCESS)
             val binary = TrialElf.read(output(APP_PROCESS))
             report += "app_process64 · ARM64 · PT_INTERP ${ManagerLinker.describe(binary.interpreter)}"
@@ -513,8 +540,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                         }
                     }
                 } catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
-                if (name == android || name == StatsJni.LIB || name == ZygotePlugin.NAME || name == ZygotePlugin.CLIENT)
+                if (name == android || name == StatsJni.LIB || name == ZygotePlugin.NAME ||
+                    name == ZygotePlugin.CLIENT || name == VivoRuntime.LIB)
                     layout(elf.interpreter == null, "Expected a shared $name")
+                if (zygoteSource == TrialSource.X100 && name == VivoRuntime.LIB)
+                    report += "Vivo runtime · $path · ARM64 ELF · ${elf.needed.size} direct dependencies"
                 if (zygote && name == ZygotePlugin.NAME) {
                     layout(path == ZygotePlugin.PATH, "Shadowed guest $name")
                     report += "Zygote ART plugin · $path · ARM64 ELF"
@@ -607,6 +637,16 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 layout(output(ZygotePlugin.PATH).isFile, "Missing guest ART plugin ${ZygotePlugin.PATH}")
                 enqueue("Zygote ART", ZygotePlugin.NAME)
                 drain()
+            }
+            if (zygoteSource == TrialSource.X100) {
+                val lib = VivoRuntime.LIB
+                val path = stageVivoRuntime(lib in libraries)
+                val owners = (ArtTrial.libraryDirs + extra).map { "$it/$lib" }.filter { output(it).isFile }
+                layout(owners == listOf(path), "Shadowed guest $lib")
+                val before = libraries.size
+                enqueue("Vivo Zygote", lib)
+                drain()
+                report += "Vivo runtime · dependencies checked · ${libraries.size - before} new libraries"
             }
             var imports: Set<String>? = null
             val jars = bootJars { key, image, prefix, paths ->

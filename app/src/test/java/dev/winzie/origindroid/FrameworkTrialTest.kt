@@ -252,7 +252,8 @@ class FrameworkTrialTest {
         assertThrows(LayoutError::class.java) { GuestRegistry.snapshot(pid, msg.replace("120", "222"), true) }
     }
 
-    private fun withFramework(image: String, check: (TrialStager.Framework, File, List<String>, TrialStager) -> Unit) {
+    private fun withFramework(image: String, extension: String? = null,
+                              check: (TrialStager.Framework, File, List<String>, TrialStager) -> Unit) {
         val path = System.getenv("ORIGIN_FS_FIXTURES")
         assumeTrue(!path.isNullOrBlank())
         val fixtures = File(requireNotNull(path))
@@ -267,7 +268,11 @@ class FrameworkTrialTest {
                 stager.prepareBinder(tree, File(fixtures, "probe.elf").readBytes())
                 stager.prepareManager(tree, "fixture".toByteArray())
                 assertFalse(File(guest.root, APP_PROCESS).exists())
-                check(stager.Framework(tree, null), guest.root, lines, stager)
+                val ext = extension?.let { File(fixtures, it).inputStream() }
+                ext.use { stream ->
+                    val other = stream?.let { ImageTree.open(RawImage(it.channel, true), true) }
+                    check(stager.Framework(tree, other), guest.root, lines, stager)
+                }
             }
         }
         assertTrue(base.listFiles()!!.isEmpty())
@@ -344,7 +349,7 @@ class FrameworkTrialTest {
         val client = "$dir/libadbconnection_client.so"
         for (format in listOf("erofs", "ext4")) {
             withFramework("plugin.$format") { framework, root, lines, _ ->
-                assertEquals(jars, framework.prepare(zygote = true))
+                assertEquals(jars, framework.prepare(TrialSource.AOSP))
                 assertTrue("com.android.adbd · version 7 · ext4 · CRC matches" in lines)
                 assertTrue("Zygote ART plugin · ${ZygotePlugin.PATH} · ARM64 ELF" in lines)
                 assertTrue("Zygote ART client · $client · ARM64 ELF" in lines)
@@ -371,7 +376,7 @@ class FrameworkTrialTest {
             assertFalse("adbd" in File(root, "$APP_CONFIG/ld.config.txt").readText())
         }
         withFramework("plugin-platform.erofs") { framework, root, lines, _ ->
-            assertEquals(jars, framework.prepare(zygote = true))
+            assertEquals(jars, framework.prepare(TrialSource.AOSP))
             assertTrue("Zygote ART client · /system/lib64/libadbconnection_client.so · ARM64 ELF" in lines)
             assertTrue(File(root, "/system/lib64/libclient_fixture.so").isFile)
             assertFalse(File(root, "/apex/com.android.adbd").exists())
@@ -400,12 +405,75 @@ class FrameworkTrialTest {
             "plugin-identity" to "Unexpected APEX name", "plugin-symlink" to "Missing regular guest file",
             "plugin-wrong-abi" to "Expected an ARM64", "plugin-missing-edge" to "Incomplete app_process64 library set")) {
             withFramework("$image.erofs") { framework, root, lines, _ ->
-                val error = assertThrows(LayoutError::class.java) { framework.prepare(zygote = true) }
+                val error = assertThrows(LayoutError::class.java) { framework.prepare(TrialSource.AOSP) }
                 assertTrue(error.message, cause in error.message.orEmpty())
                 assertTrue("libadbconnection.so needs libadbconnection_client.so · checking com.android.adbd" in lines)
                 if (image == "plugin-missing-edge")
                     assertTrue("libadbconnection_client.so needs libclient_fixture.so" in lines)
                 assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
+            }
+        }
+    }
+
+    @Test fun vivoRootSharesTheFrameworkGraphAndUsesSystemBeforeTheExtension() {
+        for (image in listOf("vivo.erofs", "vivo.ext4", "vivo-linked.erofs")) {
+            withFramework(image) { framework, root, lines, _ ->
+                assertTrue(StatsJni.JAR in framework.prepare(TrialSource.X100))
+                assertTrue(ConnectivityJni.T_LIB in File(root, ConnectivityJni.DIR).list()!!.toList())
+                assertTrue(File(root, "${ZygotePlugin.DIR}/${ZygotePlugin.CLIENT}").isFile)
+                assertEquals(1, lines.count { it == "Vivo runtime · ${VivoRuntime.SYSTEM} · ARM64 ELF · 3 direct dependencies" })
+                val added = if (image == "vivo-linked.erofs") 0 else 2
+                assertTrue("Vivo runtime · dependencies checked · $added new libraries" in lines)
+                assertFalse(lines.any { "Vivo runtime lookup" in it })
+                val config = File(root, "$APP_CONFIG/ld.config.txt").readText()
+                assertFalse("vivo" in config || "allow_all" in config)
+                for (path in listOf(VivoRuntime.SYSTEM, "/system_ext/lib64/libvivo_fixture.so")) {
+                    val staged = File(root, path)
+                    assertTrue(staged.isFile)
+                    assertFalse(Files.getPosixFilePermissions(staged.toPath()).any { it.name.endsWith("WRITE") })
+                }
+                assertFalse(File(root, VivoRuntime.EXTENSION).exists())
+                assertFalse(File(root, "/system/lib64/libvivo_unused.so").exists())
+            }
+        }
+    }
+
+    @Test fun vivoCanReadASeparateVerifiedExtensionOrUseItsRegularFileBesideASystemLink() {
+        for ((image, ext) in listOf("stats-jni.erofs" to "vivo-extension.erofs", "vivo-ext.erofs" to null)) {
+            withFramework(image, ext) { framework, root, lines, _ ->
+                framework.prepare(TrialSource.X100)
+                assertTrue(File(root, VivoRuntime.EXTENSION).isFile)
+                assertFalse(File(root, VivoRuntime.SYSTEM).exists())
+                assertTrue(File(root, "/system_ext/lib64/libvivo_fixture.so").isFile)
+                assertTrue(lines.any { VivoRuntime.EXTENSION in it && "ARM64 ELF" in it })
+            }
+        }
+    }
+
+    @Test fun frameworkOnlyAndAospZygoteDoNotRequestTheVivoRoot() {
+        for (source in listOf(null, TrialSource.AOSP)) {
+            withFramework("vivo-wrong-abi.erofs") { framework, root, lines, _ ->
+                framework.prepare(source)
+                assertFalse(lines.any { it.startsWith("Vivo runtime") })
+                assertFalse(File(root, VivoRuntime.SYSTEM).exists() || File(root, VivoRuntime.EXTENSION).exists())
+                assertFalse(File(root, "/system_ext/lib64/libvivo_fixture.so").exists())
+            }
+        }
+    }
+
+    @Test fun vivoRootRejectsLinksMissingFilesWrongAbiProgramsShadowingAndMissingDependencies() {
+        for ((image, cause) in listOf("stats-jni" to "/system/lib64 missing", "vivo-links" to "/system_ext/lib64 symlink",
+            "vivo-wrong-abi" to "Expected an ARM64", "vivo-program" to "Expected a shared",
+            "vivo-missing-edge" to "Incomplete app_process64 library set", "vivo" to "Shadowed guest")) {
+            withFramework("$image.erofs") { framework, root, lines, _ ->
+                if (image == "vivo") File(root, "/apex/com.android.art/lib64/${VivoRuntime.LIB}").writeText("decoy")
+                val error = assertThrows(LayoutError::class.java) { framework.prepare(TrialSource.X100) }
+                assertTrue(error.message, cause in error.message.orEmpty())
+                if (image == "vivo-missing-edge") assertTrue("libvivo_runtime.so needs libvivo_fixture.so" in lines)
+                else assertTrue(VivoRuntime.LIB in error.message.orEmpty())
+                assertFalse("/outside" in error.message.orEmpty())
+                assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
+                assertFalse(lines.any { "Vivo runtime · dependencies checked" in it })
             }
         }
     }
@@ -429,7 +497,7 @@ class FrameworkTrialTest {
                 assertFalse(File(root, StatsJni.PATH).exists())
                 val socket = File(root, "$STATS_LIB64/libstatssocket.so")
                 val before = socket.readBytes()
-                val active = framework.prepare(zygote = true)
+                val active = framework.prepare(TrialSource.AOSP)
                 assertTrue(StatsJni.JAR in active && ConnectivityJni.T_JAR in active)
                 assertArrayEquals(before, socket.readBytes())
                 assertEquals(setOf("libstats_jni.so", "libstatssocket.so", "libstatspull.so"),

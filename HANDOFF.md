@@ -4,6 +4,18 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.34 · Vivo runtime
+
+**0.33 phone result.** On the Meizu Lucky 08, the StatsD namespace opened the verified PD2309 `libstats_jni.so` and resolved its JNI entry point. The framework tool passed through the Java Binder ping and exited zero. The Zygote child reported an UnsatisfiedLinkError for `libvivo_runtime.so` and exited with code 0 before the supervisor confirmed the two listeners. A clean exit code alone cannot establish readiness.
+
+**Change.** A runtime load can request a file outside the static dependency graph of `app_process64`. For the PD2309 Zygote trial only, look for a regular `libvivo_runtime.so` in `/system/lib64`, then `/system_ext/lib64`. Use the verified images, skip symlinks and reject a shadow copy in the guest search path. Check the ARM64 shared object and walk its dependencies with the same limits and deduplication as the framework. Keep the existing linker paths and permissions. The phone run will tell us which image supplies the library.
+
+**Evidence.** A separate guest helper opens the fixed basename with immediate relocation. It reports the unique mapped path and checks which file defines `JNI_OnLoad` if exported. It never calls that entry point. The app matches the result to the staged guest file. The lookup is diagnostic. Both sockets must still listen for one second, followed by child cleanup and a successful supervisor exit. The report explicitly flags an early code 0 as incomplete.
+
+**Synthetic tests.** The filesystem cases cover system precedence, a separate extension, a symlink beside a regular copy, shared dependencies, a cycle, a missing dependency, a wrong ABI, an executable and a shadow copy. Framework-only and generic Android 15 trials omit the extra root. The native probe cases cover a missing dependency, duplicate mappings, an optional entry point and an entry point owned by a different library.
+
+**0.34 phone test pending.** Keep 0.5 installed and leave 12 GB free. In the separate .test34 app, choose the repaired PD2309 ZIP under **Firmware** and tap **Run Zygote test** once. Review **Copy preview** for **Vivo runtime**, **Vivo runtime lookup** and the lines from **Preparing guest Zygote** through cleanup. If preparation stops, include the first failure and its diagnostics. This test does not request Android init, system_server or a launcher.
+
 ## 0.33 · StatsD JNI
 
 **0.32 phone result.** On the Meizu Lucky 08, the verified PD2309 adbd APEX supplied the missing ARM64 client. The lookup resolved the ART plugin and client symbols. The framework tool passed through the Java Binder ping and exited zero. Zygote started with two idle, unlinked sockets. ART aborted with signal 6 while looking up `com_android_os_statsd` for `framework-statsd.jar`. Neither listener was confirmed.
@@ -16,7 +28,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Synthetic tests.** EROFS and ext4 fixtures combine StatsD, connectivity and the ART plugin. They exercise inactive and system-supplied boot fragments, a shared socket library, a transitive cycle, invalid JNI roots and a missing dependency. Each namespace probe requires its own stdout marker and a clean exit. Neither can satisfy the listener test.
 
-**0.33 phone test pending.** Keep 0.5 installed and leave 12 GB free. In the separate .test33 app, select the repaired PD2309 ZIP under **Firmware** and tap **Run Zygote test**. Review **Copy preview** for **StatsD JNI**, **StatsD lookup** and the section from **Preparing guest Zygote** through cleanup. Include the first earlier failure if preparation stops.
+**Historical 0.33 steps.** See 0.34 for the phone result. Keep 0.5 installed and leave 12 GB free. In the separate .test33 app, select the repaired PD2309 ZIP under **Firmware** and tap **Run Zygote test**. Review **Copy preview** for **StatsD JNI**, **StatsD lookup** and the section from **Preparing guest Zygote** through cleanup. Include the first earlier failure if preparation stops.
 
 ## 0.32 · Zygote ART plugin
 
@@ -468,7 +480,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the 0.33 StatsD lookup, lazy Zygote listeners and cleanup. If confirmed, evaluate resource and class preload separately before any fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the 0.34 Vivo runtime lookup, lazy Zygote listeners and cleanup. If confirmed, evaluate resource and class preload separately before any fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

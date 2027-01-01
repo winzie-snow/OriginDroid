@@ -69,6 +69,11 @@ record("adbd/lib64/libadbconnection_client.so",["libclient_fixture.so","libc.so"
 record("adbd/lib64/libunrelated.so")
 record("adbd/bin/adbd")
 record("libclient_fixture.so",["libadbconnection_client.so","libm.so"])
+# An OEM Zygote root outside the normal app_process64 graph. The second
+# object closes a cycle and also reuses a framework dependency.
+record("vivo-runtime.elf",["libandroid_runtime.so","libvivo_fixture.so","libc.so"])
+record("vivo-dep.elf",["libvivo_runtime.so","libfixture_ext.so","libm.so"])
+record("vivo-linked.elf",["libandroid_runtime.so","libbinder.so","libc.so","libvivo_runtime.so"],b"/system/bin/linker64")
 # The stats dependency is deliberately absent from system/lib64. The
 # generated library reaches a second module file and then a system file.
 record("stats/lib64/libstatspull.so",["libstatssocket.so","libc.so"])
@@ -312,6 +317,38 @@ cp "$dir/adbd.apex" "$stats/system/apex/com.android.adbd.apex"
 cp "$dir/libclient_fixture.so" "$dir/libstats_fixture.so" "$stats/system/lib64/"
 mkfs.erofs -zlz4 "$dir/stats-jni.erofs" "$stats"
 mke2fs -q -t ext4 -b 4096 -d "$stats" -F "$dir/stats-jni.ext4" 16384
+
+# Keep the full StatsD, ART plugin and connectivity set in each Vivo fixture.
+vivo="$dir/vivo"
+cp -a "$stats" "$vivo"
+syslib="$vivo/system/lib64/libvivo_runtime.so"
+extlib="$vivo/system_ext/lib64/libvivo_runtime.so"
+dep="$vivo/system_ext/lib64/libvivo_fixture.so"
+cp "$dir/vivo-runtime.elf" "$syslib"
+cp "$dir/vivo-dep.elf" "$dep"
+cp "$dir/probe.elf" "$extlib"
+cp "$dir/probe.elf" "$vivo/system/lib64/libvivo_unused.so"
+mkfs.erofs -zlz4 "$dir/vivo.erofs" "$vivo"
+mke2fs -q -t ext4 -b 4096 -d "$vivo" -F "$dir/vivo.ext4" 16384
+cp "$dir/vivo-linked.elf" "$vivo/system/bin/app_process64"
+mkfs.erofs -zlz4 "$dir/vivo-linked.erofs" "$vivo"
+cp "$stats/system/bin/app_process64" "$vivo/system/bin/app_process64"
+rm "$dep"
+mkfs.erofs -zlz4 "$dir/vivo-missing-edge.erofs" "$vivo"
+cp "$dir/vivo-dep.elf" "$dep"
+cp "$dir/vivo-runtime.elf" "$extlib"
+mkfs.erofs -zlz4 "$dir/vivo-extension.erofs" "$vivo/system_ext"
+printf '\076\000' | dd of="$syslib" bs=1 seek=18 conv=notrunc status=none
+mkfs.erofs -zlz4 "$dir/vivo-wrong-abi.erofs" "$vivo"
+cp "$dir/probe.elf" "$syslib"
+mkfs.erofs -zlz4 "$dir/vivo-program.erofs" "$vivo"
+rm "$syslib"
+ln -s /system_ext/lib64/libvivo_runtime.so "$syslib"
+mkfs.erofs -zlz4 "$dir/vivo-ext.erofs" "$vivo"
+rm "$extlib"
+ln -s /outside/private "$extlib"
+mkfs.erofs -zlz4 "$dir/vivo-links.erofs" "$vivo"
+
 rm "$stats_module.apex"
 cp -a "$dir/stats-jni" "$stats_module"
 rm "$stats_module/etc/classpaths/bootclasspath.pb"

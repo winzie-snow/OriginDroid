@@ -102,6 +102,51 @@ def smoke_art_plugin(root):
     print("ART plugin lookup passed with a synthetic dependency, missing client and bad exports.")
 
 
+def smoke_vivo_runtime(root):
+    """Run the fixed basename check against synthetic Linux shared objects."""
+    folder = root / "vivo-runtime"
+    folder.mkdir()
+    probe = folder / "probe"
+    library = folder / "libvivo_runtime.so"
+    dependency = folder / "libfixturedep.so"
+    cc = ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2"]
+    subprocess.run(cc + ["guest-probe/binder_probe.c", "-ldl", "-o", probe], check=True)
+
+    def build(path, jni=False, needs=None):
+        export = "JNI_OnLoad" if jni else "unrelated"
+        # Calling the entry point would trap. Only its defining file matters.
+        code = f"void {export}(void) {{ __builtin_trap(); }}\n"
+        flags = ["-Wl,--no-as-needed", "-x", "none", needs] if needs else []
+        subprocess.run(cc + ["-shared", "-fPIC", "-x", "c", "-", "-o", path] + flags,
+                       input=code, text=True, check=True)
+
+    def check(status, kind="", *args):
+        result = subprocess.run([probe, "check-vivo-runtime", *args], capture_output=True,
+                                text=True, env={"LD_LIBRARY_PATH": str(folder)}, timeout=5)
+        assert result.returncode == status, result
+        assert result.stdout == ("" if status else f"OD34_VIVO {kind} {library}\n"), result
+        return result.stderr
+
+    library.write_bytes(b"invalid ELF")
+    assert "dlopen failed" in check(51)
+    build(dependency)
+    build(library, needs=dependency)
+    check(0, "OPEN")
+    build(dependency, jni=True)
+    check(53)  # A dependency supplies JNI_OnLoad, the requested file does not.
+    build(library, jni=True, needs=dependency)
+    check(0, "JNI")
+    check(10, "", str(library))
+    dependency.unlink()
+    assert dependency.name in check(51)
+    other = folder / "other" / library.name
+    other.parent.mkdir()
+    build(other)
+    build(library, jni=True, needs=other)
+    check(52)
+    print("Vivo runtime lookup passed with synthetic libraries, missing dependency, duplicate and foreign JNI checks.")
+
+
 def smoke_binder(engine, loader, fs):
     work = fs.parent
     binder = work / "binderd"

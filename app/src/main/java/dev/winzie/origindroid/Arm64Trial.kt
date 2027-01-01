@@ -198,6 +198,7 @@ internal object Arm64Trial {
                     }
                     GuestLookup.CONNECTIVITY, GuestLookup.STATSD ->
                         report += FrameworkTrial.verifyBootJni(lookup, result)
+                    GuestLookup.VIVO -> report += "$label · ${VivoRuntime.verify(guest.root, result)}"
                     GuestLookup.ART_PLUGIN -> {
                         FrameworkTrial.verifyArtPlugin(result)
                         report += "$label · ${ZygotePlugin.NAME} opened · plugin and client symbols resolved"
@@ -250,7 +251,7 @@ internal object Arm64Trial {
             probe != null -> "ART"
             else -> "file"
         }
-        val report = mutableListOf("OriginDroid 0.33 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.34 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -272,7 +273,8 @@ internal object Arm64Trial {
                             val linker = stager.prepareManager(tree, BinderTrial.currentContext())
                             val jars = if (framework) {
                                 report += "Preparing Android framework"
-                                val bootJars = stager.Framework(tree, ext).prepare(zygote = zygote != null)
+                                val zygoteSource = if (zygote != null) source else null
+                                val bootJars = stager.Framework(tree, ext).prepare(zygoteSource)
                                 val check = FrameworkTrial.command(tool, guest)
                                 val diagnostics = ArtDiagnostics()
                                 TrialLog.open(guest.root).use { log ->
@@ -292,6 +294,8 @@ internal object Arm64Trial {
                                     checkLookup(tool, guest, work, report, progress, GuestLookup.STATSD)
                                 if (zygote != null)
                                     checkLookup(tool, guest, work, report, progress, GuestLookup.ART_PLUGIN)
+                                if (zygoteSource == TrialSource.X100)
+                                    checkLookup(tool, guest, work, report, progress, GuestLookup.VIVO)
                                 bootJars
                             } else emptyList()
                             val targets = if (framework) stager.prepareFrameworkLookups() else emptyList()

@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test33")
-    assert declares("OriginDroid Test 0.33") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test34")
+    assert declares("OriginDroid Test 0.34") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -57,6 +57,8 @@ with ZipFile(sys.argv[1]) as apk:
                                      b"ArtPlugin_Deinitialize", b"adbconnection_client_new",
                                      b"OD32_PLUGIN", b"OD32_CLIENT"))
     assert b"libadbconnection_client.so" not in binder  # never dlopen the client as a separate root
+    assert all(s in binder for s in (b"check-vivo-runtime", b"libvivo_runtime.so", b"dl_iterate_phdr",
+                                     b"OD34_VIVO", b"JNI_OnLoad"))
     assert 128 <= len(binder) <= 1048576 and binder[:6] == b"\x7fELF\x02\x01"
     assert binder[16:20] == b"\x03\x00\xb7\x00" and int.from_bytes(binder[24:32], 'little') > 0
     assert all(s in binder for s in (b"/system/bin/linker64", b"libc.so", b"OD20_REPLY",
@@ -79,7 +81,7 @@ with ZipFile(sys.argv[1]) as apk:
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
     assert not any(b"LOriginProbe;" in part or b"LOriginFramework;" in part for part in dex)
     assert not any(n.split("/")[-1] in ("adb", "adbd", "libadbconnection.so", "libadbconnection_client.so",
-                                       "statsd", "libstats_jni.so", "framework-statsd.jar",
+                                       "statsd", "libstats_jni.so", "framework-statsd.jar", "libvivo_runtime.so",
                                        "app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so",
                                        "libframework-connectivity-tiramisu-jni.so", "libframework-connectivity-jni.so",
                                        "framework-connectivity.jar", "framework-connectivity-t.jar")
@@ -89,6 +91,9 @@ with ZipFile(sys.argv[1]) as apk:
                    b"Run framework test", b"/system/bin/app_process64", b"Framework test passed",
                    b"Run Zygote test", b"/system/bin/origin-zygote", b"Zygote listener test passed",
                    b"check-art-plugin", b"OD32_PLUGIN", b"OD32_CLIENT", b"ART plugin lookup",
+                   b"check-vivo-runtime", b"OD34_VIVO", b"Vivo runtime lookup",
+                   b"/system/lib64/libvivo_runtime.so", b"/system_ext/lib64/libvivo_runtime.so",
+                   b"listener test incomplete",
                    b"/apex/com.android.art/lib64/libadbconnection.so", b"/apex/com.android.adbd/lib64",
                    b"libadbconnection_client.so", b"Zygote ART client",
                    b"OD31_BOUND", b"OD31_CHILD", b"OD31_PRIMARY", b"OD31_POOL", b"OD31_STABLE", b"OD31_REAPED",

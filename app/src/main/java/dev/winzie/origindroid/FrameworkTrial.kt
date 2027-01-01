@@ -12,6 +12,7 @@ internal enum class GuestLookup(val mode: String, val label: String) {
     GRAPHICS("check-graphics", "Graphics lookup"),
     CONNECTIVITY("check-connectivity", "Connectivity lookup"),
     STATSD("check-statsd", "StatsD lookup"),
+    VIVO("check-vivo-runtime", "Vivo runtime lookup"),
     ART_PLUGIN("check-art-plugin", "ART plugin lookup")
 }
 

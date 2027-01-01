@@ -15,15 +15,15 @@ android {
         manifestPlaceholders["appLabel"] = "OriginDroid"
         minSdk = 31
         targetSdk = 35
-        versionCode = 33
-        versionName = "0.33-native"
+        versionCode = 34
+        versionName = "0.34-native"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // Temporary independent test install. CI uses disposable debug keys.
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".test33"
-        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.33"
+        applicationIdSuffix = ".test34"
+        manifestPlaceholders["appLabel"] = "OriginDroid Test 0.34"
     }
     // The optional download build cannot launch guests or package their tools.
     buildTypes.create("repair") {

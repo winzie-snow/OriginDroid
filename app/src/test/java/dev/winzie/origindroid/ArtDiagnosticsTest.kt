@@ -150,10 +150,11 @@ class ArtDiagnosticsTest {
         assertTrue(logs.sawZygoteAnnouncement)
         repeat(70) { logs.send("other error: $it", 6) }
         logs.send("Failed to unshare() /data/user/PRIVATE", 6)
-        logs.stderr("error: OD31_REAPED\nerror: OD32_CLIENT /data/local/tmp/PRIVATE/libfixture.so\nerror: OD33_STATSD")
+        logs.stderr("error: OD31_REAPED\nerror: OD32_CLIENT /data/local/tmp/PRIVATE/libfixture.so\nerror: OD33_STATSD\n" +
+            "error: OD34_VIVO OPEN /data/local/tmp/PRIVATE/libfixture.so")
         val details = logs.failure(true)
         assertTrue(details.any { "Failed to unshare" in it })
-        assertFalse(details.any { "PRIVATE" in it || "OD31_" in it || "OD32_" in it || "OD33_" in it ||
+        assertFalse(details.any { "PRIVATE" in it || "OD31_" in it || "OD32_" in it || "OD33_" in it || "OD34_" in it ||
             "Accepting command" in it })
     }
 

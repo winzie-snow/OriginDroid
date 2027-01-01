@@ -7,6 +7,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <linux/android/binder.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -202,6 +203,43 @@ static int check_art_plugin(void) {
     return 0;
 }
 
+static const char vivo_runtime[] = "libvivo_runtime.so";
+struct vivo_mapping { char path[256]; };
+
+static int find_vivo_runtime(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    const char *path = info->dlpi_name;
+    if (!path) return 0;
+    const char *slash = strrchr(path, '/');
+    if (strcmp(slash ? slash + 1 : path, vivo_runtime)) return 0;
+    struct vivo_mapping *found = data;
+    size_t len = strnlen(path, sizeof(found->path));
+    if (found->path[0] || len == sizeof(found->path)) return 1;
+    memcpy(found->path, path, len + 1);
+    return 0;
+}
+
+// Load by the same fixed basename as the guest, without calling JNI_OnLoad.
+// A JNI library may omit that entry point. If present, it must belong to
+// this object, not one of its dependencies. The app checks the staged path.
+static int check_vivo_runtime(void) {
+    void *handle = dlopen(vivo_runtime, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        const char *error = dlerror();
+        if (error) fprintf(stderr, "Vivo runtime dlopen failed: %.512s\n", error);
+        return 51;
+    }
+    struct vivo_mapping found = {0};
+    if (dl_iterate_phdr(find_vivo_runtime, &found) || !found.path[0]) return 52;
+    void *entry = dlsym(handle, "JNI_OnLoad");
+    if (entry) {
+        Dl_info owner = {0};
+        if (!dladdr(entry, &owner) || !owner.dli_fname || strcmp(owner.dli_fname, found.path)) return 53;
+    }
+    printf("OD34_VIVO %s %s\n", entry ? "JNI" : "OPEN", found.path);
+    return 0;
+}
+
 #ifdef __ANDROID__
 // Match ART's boot-class lookup inside the guest. Check the symbol's
 // defining file without calling JNI_OnLoad or starting a runtime or service.
@@ -232,6 +270,7 @@ static int check_boot_jni(const char *ns_name, const char *library, const char *
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "check-graphics")) return check_graphics();
     if (argc == 2 && !strcmp(argv[1], "check-art-plugin")) return check_art_plugin();
+    if (argc == 2 && !strcmp(argv[1], "check-vivo-runtime")) return check_vivo_runtime();
 #ifdef __ANDROID__
     if (argc == 2 && !strcmp(argv[1], "check-connectivity"))
         return check_boot_jni("com_android_tethering", "libframework-connectivity-tiramisu-jni.so",

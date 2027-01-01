@@ -60,6 +60,51 @@ class ZygoteTrialTest {
         }
     }
 
+    @Test fun vivoLookupUsesOnlyTheFixedGuestProbeAndMatchesItsStagedOwner() {
+        val root = folder.newFolder()
+        val guest = TrialRoot(root, "", null)
+        val tool = folder.newFile()
+        val probe = FrameworkTrial.lookupCommand(tool, guest, GuestLookup.VIVO)
+        assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
+            listOf(BINDER_PROBE, "check-vivo-runtime"), probe.command())
+        assertFalse(probe.environment().keys.any { it.startsWith("LD_") || it == "BOOTCLASSPATH" })
+        val paths = listOf(VivoRuntime.SYSTEM, VivoRuntime.EXTENSION)
+        for (path in paths) {
+            val other = paths.single { it != path }
+            val expected = "OD34_VIVO JNI $path\n"
+            val ok = TrialResult(0, expected)
+            val file = File(root, path)
+            file.parentFile!!.mkdirs()
+            assertThrows(LayoutError::class.java) { VivoRuntime.verify(root, ok) }
+            file.writeText("fixture")
+            assertTrue("JNI_OnLoad confirmed" in VivoRuntime.verify(root, ok))
+            assertTrue("no JNI_OnLoad" in VivoRuntime.verify(root, TrialResult(0, "OD34_VIVO OPEN $path\n")))
+            assertThrows(LayoutError::class.java) { ZygoteTrial.verify(ok) }
+            for (bad in listOf(TrialResult(0, "", expected), TrialResult(0, expected + expected),
+                TrialResult(0, "OD34_VIVO JNI $other\n"), TrialResult(0, "OD34_VIVO JNI /data/PRIVATE/libvivo_runtime.so"),
+                TrialResult(0, "OD33_STATSD\n$expected"), TrialResult(134, expected),
+                TrialResult(0, expected, "using default configuration instead"))) {
+                val failure = assertThrows(LayoutError::class.java) { VivoRuntime.verify(root, bad) }
+                assertFalse("PRIVATE" in failure.message.orEmpty())
+            }
+            val extra = File(root, other)
+            extra.parentFile!!.mkdirs()
+            extra.writeText("decoy")
+            assertThrows(LayoutError::class.java) { VivoRuntime.verify(root, ok) }
+            assertTrue(file.delete())
+            Files.createSymbolicLink(file.toPath(), extra.toPath())
+            assertThrows(LayoutError::class.java) { VivoRuntime.verify(root, ok) }
+            assertTrue(file.delete() && extra.delete())
+        }
+        for ((status, label) in listOf(51 to "Cannot open", 52 to "unique mapping", 53 to "JNI_OnLoad origin")) {
+            val failure = assertThrows(LayoutError::class.java) {
+                VivoRuntime.verify(root, TrialResult(status, "", "/data/PRIVATE/libfixture.so"))
+            }
+            assertTrue(label in failure.message.orEmpty())
+            assertFalse("PRIVATE" in failure.message.orEmpty())
+        }
+    }
+
     @Test fun twoStableListenersOrderedCleanupAndSupervisorExitAreAllRequired() {
         ZygoteTrial.verify(TrialResult(0, markers))
         for (invalid in listOf(TrialResult(0, "", markers), TrialResult(134, markers), TrialResult(0, markers + markers),
@@ -76,7 +121,7 @@ class ZygoteTrialTest {
     }
 
     @Test fun reportEarlyExitOrSignalWithoutAdoptingUnverifiedOutput() {
-        for ((text, reason) in listOf("OD31_SIGNAL 6" to "signal 6", "OD31_EXIT 0" to "early with code 0",
+        for ((text, reason) in listOf("OD31_SIGNAL 6" to "signal 6", "OD31_EXIT 0" to "code 0 · listener test incomplete",
             "OD31_EXIT 126" to "execution denied", "OD31_EXIT 127" to "guest exec",
             "OD31_SIGNAL /data/user/PRIVATE" to "before completion")) {
             val failure = assertThrows(LayoutError::class.java) {
@@ -104,7 +149,7 @@ class ZygoteTrialTest {
                     stager.prepareArt(tree, "dex\n039\u0000".toByteArray() + ByteArray(104), true)
                     stager.prepareBinder(tree, binary)
                     stager.prepareManager(tree, "fixture".toByteArray())
-                    stager.Framework(tree, null).prepare(zygote = true)
+                    stager.Framework(tree, null).prepare(TrialSource.AOSP)
                     val program = File(root, APP_PROCESS)
                     val prior = program.readBytes()
                     assertFalse(File(root, ZYGOTE_PROBE).exists())
