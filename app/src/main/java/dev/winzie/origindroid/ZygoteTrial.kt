@@ -5,6 +5,18 @@ import java.io.File
 
 internal const val ZYGOTE_PROBE = "/system/bin/origin-zygote"
 
+// The release runtime opens this plugin by basename in the default namespace.
+// Only its client library may come from the separate adbd module.
+internal object ZygotePlugin {
+    const val NAME = "libadbconnection.so"
+    const val PATH = "/apex/com.android.art/lib64/$NAME"
+    const val CLIENT = "libadbconnection_client.so"
+    const val APEX = "com.android.adbd"
+    const val DIR = "/apex/$APEX/lib64"
+    val clients = setOf("$DIR/$CLIENT", "/system/lib64/$CLIENT", "/system_ext/lib64/$CLIENT",
+        "/apex/com.android.art/lib64/$CLIENT")
+}
+
 /** Observe the real lazy Zygote's two listens without sending any commands.
  * Android init scripts, preload, fork requests and system_server are out of scope. */
 internal object ZygoteTrial {

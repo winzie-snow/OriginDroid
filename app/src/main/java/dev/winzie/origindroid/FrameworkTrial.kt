@@ -8,6 +8,12 @@ internal const val APP_PROCESS = "/system/bin/app_process64"
 internal const val APP_CONFIG = "framework-linkerconfig"
 internal const val FRAMEWORK = "/system/framework/framework.jar"
 
+internal enum class GuestLookup(val mode: String, val label: String) {
+    GRAPHICS("check-graphics", "Graphics lookup"),
+    CONNECTIVITY("check-connectivity", "Connectivity lookup"),
+    ART_PLUGIN("check-art-plugin", "ART plugin lookup")
+}
+
 // The boot classes in TrafficStats and NetworkUtils call System.loadLibrary.
 // Only these two boot JARs select additional native roots for this trial.
 internal object ConnectivityJni {
@@ -112,12 +118,25 @@ internal object FrameworkTrial {
             "-b", "/dev/urandom:/dev/urandom:ro", "-b",
             File(guest.root, APP_CONFIG).absolutePath + ":/linkerconfig:ro")
 
-    fun lookupCommand(tool: File, guest: TrialRoot, connectivity: Boolean): ProcessBuilder {
-        val mode = if (connectivity) "check-connectivity" else "check-graphics"
-        val args = launcher(tool, guest) + listOf("--", BINDER_PROBE, mode)
+    fun lookupCommand(tool: File, guest: TrialRoot, lookup: GuestLookup): ProcessBuilder {
+        val args = launcher(tool, guest) + listOf("--", BINDER_PROBE, lookup.mode)
         return ProcessBuilder(args).directory(guest.root).apply {
             ArtTrial.environment(environment(), "")
         }
+    }
+
+    fun verifyArtPlugin(result: TrialResult) {
+        layout(!result.configRejected(), "Guest linker configuration rejected")
+        val error = when (result.exit) {
+            48 -> "Cannot open ${ZygotePlugin.NAME} · ${result.hint()}"
+            49 -> "Unconfirmed ART plugin entry points"
+            50 -> "Unconfirmed adbconnection_client_new dependency"
+            else -> result.hint()
+        }
+        layout(result.exit == 0, error)
+        val markers = result.text.lines().filter { it.startsWith("OD32_") }
+        layout(ZygotePlugin.clients.any { markers == listOf("OD32_PLUGIN ${ZygotePlugin.PATH}", "OD32_CLIENT $it") },
+            "Missing or unexpected ART plugin origins")
     }
 
     fun verifyConnectivity(result: TrialResult) {

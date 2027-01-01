@@ -60,7 +60,7 @@ class FrameworkTrialTest {
         assertTrue(File(session, "binderfs").absolutePath + ":/dev/binderfs" in args)
         assertTrue(File(root.root, "$APP_CONFIG/cmdline").absolutePath + ":/proc/self/cmdline:ro" in args)
         assertFalse(pre.command().any { "cmdline" in it })
-        assertFalse(FrameworkTrial.lookupCommand(tool, root, connectivity = false).command().any { "cmdline" in it })
+        assertFalse(FrameworkTrial.lookupCommand(tool, root, GuestLookup.GRAPHICS).command().any { "cmdline" in it })
         assertTrue("--owners" in args && "--host-user" in args)
         assertFalse(args.any { it in setOf("--service-trial", "--init", "--zygote", "--start-system-server",
             "--application", "su", "/dev/binder") || it.startsWith("/proc:") || it.startsWith("/sys:") })
@@ -84,7 +84,7 @@ class FrameworkTrialTest {
     @Test fun isolatedGraphicsLookupNeedsItsOwnCleanResultAndNoBinderOrJava() {
         val guest = TrialRoot(folder.newFolder(), "", null)
         val tool = folder.newFile()
-        val probe = FrameworkTrial.lookupCommand(tool, guest, connectivity = false)
+        val probe = FrameworkTrial.lookupCommand(tool, guest, GuestLookup.GRAPHICS)
         assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
             listOf(BINDER_PROBE, "check-graphics"), probe.command())
         assertFalse(probe.command().any { "binderfs" in it || it == APP_PROCESS })
@@ -139,7 +139,7 @@ class FrameworkTrialTest {
     @Test fun fixedNamespaceProbeRequiresIndependentCleanStdout() {
         val guest = TrialRoot(folder.newFolder(), "", null)
         val tool = folder.newFile()
-        val probe = FrameworkTrial.lookupCommand(tool, guest, connectivity = true)
+        val probe = FrameworkTrial.lookupCommand(tool, guest, GuestLookup.CONNECTIVITY)
         assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
             listOf(BINDER_PROBE, "check-connectivity"), probe.command())
         assertFalse(probe.command().any { "binderfs" in it || "cmdline" in it || it == APP_PROCESS })
@@ -154,6 +154,36 @@ class FrameworkTrialTest {
             46 to "libframework-connectivity-tiramisu-jni.so", 47 to "JNI_OnLoad")) {
             val error = assertThrows(LayoutError::class.java) {
                 FrameworkTrial.verifyConnectivity(TrialResult(code, "", "/data/user/PRIVATE/file"))
+            }
+            assertTrue(label in error.message.orEmpty())
+            assertFalse("PRIVATE" in error.message.orEmpty())
+        }
+        assertThrows(LayoutError::class.java) { FrameworkTrial.verify(nonce, TrialResult(0, ok), mutableListOf()) }
+    }
+
+    @Test fun artPluginLookupRequiresDistinctGuestOwnersAndAnIndependentCleanExit() {
+        val guest = TrialRoot(folder.newFolder(), "", null)
+        val tool = folder.newFile()
+        val probe = FrameworkTrial.lookupCommand(tool, guest, GuestLookup.ART_PLUGIN)
+        assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
+            listOf(BINDER_PROBE, "check-art-plugin"), probe.command())
+        assertFalse(probe.command().any { "binderfs" in it || "cmdline" in it || it == APP_PROCESS })
+        assertFalse(probe.environment().keys.any { it.startsWith("LD_") || it == "BOOTCLASSPATH" })
+        val plugin = "OD32_PLUGIN /apex/com.android.art/lib64/libadbconnection.so\n"
+        val client = "OD32_CLIENT /apex/com.android.adbd/lib64/libadbconnection_client.so\n"
+        val ok = plugin + client
+        FrameworkTrial.verifyArtPlugin(TrialResult(0, ok))
+        FrameworkTrial.verifyArtPlugin(TrialResult(0, ok.replace("/apex/com.android.adbd/", "/system/")))
+        for (bad in listOf(TrialResult(0, "", ok), TrialResult(0, ok + client), TrialResult(0, client + plugin),
+            TrialResult(0, plugin), TrialResult(0, client), TrialResult(134, ok),
+            TrialResult(0, ok.replace("com.android.art", "com.android.fake")),
+            TrialResult(0, ok.replace("/apex/com.android.adbd", "/data/local/tmp")),
+            TrialResult(0, ok, "using default configuration instead"))) {
+            assertThrows(LayoutError::class.java) { FrameworkTrial.verifyArtPlugin(bad) }
+        }
+        for ((code, label) in listOf(48 to "libadbconnection.so", 49 to "entry points", 50 to "adbconnection_client_new")) {
+            val error = assertThrows(LayoutError::class.java) {
+                FrameworkTrial.verifyArtPlugin(TrialResult(code, "", "/data/user/PRIVATE/file"))
             }
             assertTrue(label in error.message.orEmpty())
             assertFalse("PRIVATE" in error.message.orEmpty())
@@ -294,6 +324,77 @@ class FrameworkTrialTest {
                 }
                 assertFalse(File(root, "/system/bin/init").exists())
                 assertFalse(File(root, "/dev/__properties__").exists())
+            }
+        }
+    }
+
+    @Test fun zygoteFollowsArtClientAndItsTransitiveEdgesWithoutIncludingTheDaemonOrBootFragment() {
+        val dir = "/apex/com.android.adbd/lib64"
+        val client = "$dir/libadbconnection_client.so"
+        for (format in listOf("erofs", "ext4")) {
+            withFramework("plugin.$format") { framework, root, lines, _ ->
+                assertEquals(jars, framework.prepare(zygote = true))
+                assertTrue("com.android.adbd · version 7 · ext4 · CRC matches" in lines)
+                assertTrue("Zygote ART plugin · ${ZygotePlugin.PATH} · ARM64 ELF" in lines)
+                assertTrue("Zygote ART client · $client · ARM64 ELF" in lines)
+                assertEquals(listOf("libadbconnection_client.so"), File(root, dir).list()!!.toList())
+                assertTrue(File(root, "/system/lib64/libclient_fixture.so").isFile)
+                assertFalse(File(root, "/system/lib64/libadbconnection_client.so").exists())
+                assertFalse(File(root, "/apex/com.android.adbd/bin").exists())
+                assertFalse(Files.getPosixFilePermissions(File(root, client).toPath()).any { it.name.endsWith("WRITE") })
+                val config = File(root, "$APP_CONFIG/ld.config.txt").readLines()
+                val search = config.single { it.startsWith("namespace.default.search.paths = ") }
+                assertTrue(dir in search.substringAfter(" = ").split(':'))
+                assertEquals(1, config.count { "adbd" in it })
+            }
+        }
+        assertThrows(LayoutError::class.java) { FrameworkTrial.moduleOf("/apex/com.android.adbd/javalib/never.jar") }
+    }
+
+    @Test fun standaloneFrameworkSkipsAdbdAndARegularPlatformClientNeedsNoExtraProvider() {
+        withFramework("plugin-identity.erofs") { framework, root, lines, _ ->
+            assertEquals(jars, framework.prepare())
+            assertFalse(lines.any { "adbd" in it || "Zygote ART" in it })
+            assertFalse(File(root, "/apex/com.android.adbd").exists())
+            assertFalse(File(root, "/system/lib64/libclient_fixture.so").exists())
+            assertFalse("adbd" in File(root, "$APP_CONFIG/ld.config.txt").readText())
+        }
+        withFramework("plugin-platform.erofs") { framework, root, lines, _ ->
+            assertEquals(jars, framework.prepare(zygote = true))
+            assertTrue("Zygote ART client · /system/lib64/libadbconnection_client.so · ARM64 ELF" in lines)
+            assertTrue(File(root, "/system/lib64/libclient_fixture.so").isFile)
+            assertFalse(File(root, "/apex/com.android.adbd").exists())
+            assertFalse("adbd" in File(root, "$APP_CONFIG/ld.config.txt").readText())
+        }
+    }
+
+    @Test fun unverifiedInspectionCannotOpenTheClientProvider() {
+        val path = System.getenv("ORIGIN_FS_FIXTURES")
+        assumeTrue(!path.isNullOrBlank())
+        val scratch = folder.newFolder()
+        File(requireNotNull(path), "plugin.erofs").inputStream().use { stream ->
+            val tree = ImageTree.open(RawImage(stream.channel, true), true)
+            val file = requireNotNull(tree.find("system/apex/com.android.adbd.apex"))
+            val reader = ApexReader(scratch, false) {}
+            val error = assertThrows(LayoutError::class.java) {
+                reader.withModule(tree, file, "com.android.adbd", false) { _, _ -> fail() }
+            }
+            assertEquals("Unsupported module file", error.message)
+        }
+        assertTrue(scratch.listFiles()!!.isEmpty())
+    }
+
+    @Test fun zygoteRejectsMissingClientBadApexUnsafeLibrariesAndBrokenEdgesBeforeConfig() {
+        for ((image, cause) in listOf("modules" to "Missing framework module com.android.adbd",
+            "plugin-identity" to "Unexpected APEX name", "plugin-symlink" to "Missing regular guest file",
+            "plugin-wrong-abi" to "Expected an ARM64", "plugin-missing-edge" to "Incomplete app_process64 library set")) {
+            withFramework("$image.erofs") { framework, root, lines, _ ->
+                val error = assertThrows(LayoutError::class.java) { framework.prepare(zygote = true) }
+                assertTrue(error.message, cause in error.message.orEmpty())
+                assertTrue("libadbconnection.so needs libadbconnection_client.so · checking com.android.adbd" in lines)
+                if (image == "plugin-missing-edge")
+                    assertTrue("libadbconnection_client.so needs libclient_fixture.so" in lines)
+                assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
             }
         }
     }

@@ -184,19 +184,26 @@ internal object Arm64Trial {
     // Isolate loader diagnostics from the manager and app_process64. A failed
     // symbol check is advisory. Process limits and cancellation still apply.
     private fun checkLookup(tool: File, guest: TrialRoot, work: File, report: MutableList<String>,
-                            progress: (String) -> Unit, connectivity: Boolean) {
-        val label = if (connectivity) "Connectivity lookup" else "Graphics lookup"
+                            progress: (String) -> Unit, lookup: GuestLookup) {
+        val label = lookup.label
         val diagnostics = ArtDiagnostics()
         TrialLog.open(guest.root).use { log ->
-            val result = invoke(work, FrameworkTrial.lookupCommand(tool, guest, connectivity), label,
+            val result = invoke(work, FrameworkTrial.lookupCommand(tool, guest, lookup), label,
                 progress, log, diagnostics, 40)
             try {
-                if (connectivity) {
-                    FrameworkTrial.verifyConnectivity(result)
-                    report += "$label · ${ConnectivityJni.NAMESPACE} exported · ${ConnectivityJni.T_LIB} opened · JNI_OnLoad resolved"
-                } else {
-                    FrameworkTrial.verifyGraphics(result)
-                    report += "$label · libandroid.so opened · both AHardwareBuffer conversions and ANativeWindow_fromSurface resolved"
+                when (lookup) {
+                    GuestLookup.GRAPHICS -> {
+                        FrameworkTrial.verifyGraphics(result)
+                        report += "$label · libandroid.so opened · both AHardwareBuffer conversions and ANativeWindow_fromSurface resolved"
+                    }
+                    GuestLookup.CONNECTIVITY -> {
+                        FrameworkTrial.verifyConnectivity(result)
+                        report += "$label · ${ConnectivityJni.NAMESPACE} exported · ${ConnectivityJni.T_LIB} opened · JNI_OnLoad resolved"
+                    }
+                    GuestLookup.ART_PLUGIN -> {
+                        FrameworkTrial.verifyArtPlugin(result)
+                        report += "$label · ${ZygotePlugin.NAME} opened · plugin and client symbols resolved"
+                    }
                 }
             } catch (e: LayoutError) {
                 report += "$label · ${e.message}"
@@ -245,7 +252,7 @@ internal object Arm64Trial {
             probe != null -> "ART"
             else -> "file"
         }
-        val report = mutableListOf("OriginDroid 0.31 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.32 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -267,7 +274,7 @@ internal object Arm64Trial {
                             val linker = stager.prepareManager(tree, BinderTrial.currentContext())
                             val jars = if (framework) {
                                 report += "Preparing Android framework"
-                                val bootJars = stager.Framework(tree, ext).prepare()
+                                val bootJars = stager.Framework(tree, ext).prepare(zygote = zygote != null)
                                 val check = FrameworkTrial.command(tool, guest)
                                 val diagnostics = ArtDiagnostics()
                                 TrialLog.open(guest.root).use { log ->
@@ -280,9 +287,11 @@ internal object Arm64Trial {
                                     }
                                 }
                                 report += "app_process64 · framework, Binder and runtime libc.so resolved"
-                                checkLookup(tool, guest, work, report, progress, connectivity = false)
+                                checkLookup(tool, guest, work, report, progress, GuestLookup.GRAPHICS)
                                 if (ConnectivityJni.T_JAR in bootJars)
-                                    checkLookup(tool, guest, work, report, progress, connectivity = true)
+                                    checkLookup(tool, guest, work, report, progress, GuestLookup.CONNECTIVITY)
+                                if (zygote != null)
+                                    checkLookup(tool, guest, work, report, progress, GuestLookup.ART_PLUGIN)
                                 bootJars
                             } else emptyList()
                             val targets = if (framework) stager.prepareFrameworkLookups() else emptyList()

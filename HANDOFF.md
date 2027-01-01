@@ -4,6 +4,18 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.32 · Zygote ART plugin
+
+**0.31 phone result.** The Meizu Lucky 08 passed the PD2309 framework and private registry checks through the Java Binder ping and clean tool exit. The supervisor confirmed two idle, unlinked sockets and created the child. ART aborted during runtime initialization because the guest default namespace could not resolve `libadbconnection_client.so` for `libadbconnection.so`. The child died from signal 6 before the supervisor saw either listener. This identifies a gap in guest staging. The provider on this phone remains to be confirmed.
+
+**Change.** Android 15 [selects the runtime plugin](https://github.com/aosp-mirror-neo/platform_art/blob/android15-release/runtime/runtime.cc#L1825-L1833) separately from the app_process64 dependency list. The [plugin build](https://github.com/aosp-mirror-neo/platform_art/blob/android15-release/adbconnection/Android.bp) links a shared client supplied by the [adbd APEX](https://github.com/aosp-mirror-neo/platform_packages_modules_adb/blob/android15-release/apex/Android.bp). Only the Zygote action adds the staged ART plugin as a dependency root. Follow the actual ELF edges, reusing a regular guest client when available. Otherwise read just the client from the verified system or system_ext adbd package. Check the package identity, version and CRC for packaged APEX files. Check the ARM64 ELF files, read back the copies and resolve their dependencies within the existing limits. Keep this module out of the boot class path and general library search during staging. Its private guest directory contains only the client when added to the isolated default linker search path.
+
+**Evidence.** A separate guest process opens the plugin by basename and checks the defining files for both ART entry points and the client symbol. It never calls these functions or loads the client separately. No adb tools, adbd service, debugging settings, network permissions or host libraries are needed. Static dependency errors stop preparation. The dynamic lookup is diagnostic. Only the real Zygote child and the unchanged two-listener test below can establish readiness.
+
+**Tests.** Disposable Linux libraries exercise missing dependencies, missing or misplaced symbols and a successful lookup. Generated EROFS and ext4 images exercise regular and compressed APEX packages, a platform client, a transitive dependency, isolation from the framework-only action, wrong identity, wrong ABI and symlink rejection.
+
+**0.32 phone test pending.** Keep 0.5 and leave 12 GB free. In the separate .test32 app select the repaired PD2309 ZIP under **Firmware** and tap **Run Zygote test**. Review **Copy preview** for the two **Zygote ART** paths, **ART plugin lookup** and the section from **Preparing guest Zygote** through cleanup. Include the first earlier failure if preparation stops.
+
 ## 0.31 · Zygote listeners
 
 **0.30 phone result.** On the Meizu Lucky 08, the repaired PD2309 image passed the Android 15 ARM64 framework test. The tethering APEX supplied both connectivity libraries with six external imports. The probe confirmed the exported namespace and the Tiramisu library’s JNI entry point. The registry stayed active after one denied default lookup. The real guest tool reached OriginFramework.main, confirmed its mappings, called Trace.isEnabled(), checked API 35, resolved the ZygoteInit class, round-tripped a Parcel and pinged the named Java Binder manager. The tool exited zero, the registry processes stopped and cleanup completed. This run did not start Zygote or boot Android 15.
@@ -16,7 +28,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Synthetic coverage.** Native Linux fixtures use the pinned loader, the real supervisor and a disposable listener program. Tests cover both listeners, premature exits, wrong order, missing execute permission, extra arguments and inherited socket variables. JVM and generated filesystem cases cover boot paths, rc selection, supervisor staging, message filtering and rejection of incomplete evidence. These checks cannot establish a phone result, eager preload, application forking, system_server or an interactive guest.
 
-**0.31 phone test pending.** Keep 0.5 and leave 12 GB free. In the separate .test31 app select the repaired PD2309 ZIP under **Firmware**, then tap **Run Zygote test**. Review **Copy preview** from **Preparing guest Zygote** through cleanup, or the first earlier failure with diagnostics. The generic Android 15 system and vendor compatibility check remains outstanding before a full boot attempt.
+**Historical 0.31 steps.** See 0.32 for the result. The generic Android 15 system and vendor compatibility check remains outstanding before a full boot attempt.
 
 ## 0.30 · Connectivity JNI
 
@@ -442,7 +454,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the 0.31 lazy Zygote listeners and cleanup. If confirmed, evaluate resource and class preload separately before any fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the 0.32 ART plugin lookup, lazy Zygote listeners and cleanup. If confirmed, evaluate resource and class preload separately before any fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

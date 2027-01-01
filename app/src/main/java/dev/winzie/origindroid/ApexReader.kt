@@ -126,7 +126,8 @@ internal class ApexReader(private val scratch: File, private val verified: Boole
     fun <T> withModule(tree: ImageTree, file: DiskNode, module: String, capex: Boolean,
                        read: (ImageTree, Long) -> T): T {
         layout((module in setOf("com.android.runtime", "com.android.tzdata") ||
-            (verified && module in FrameworkTrial.modules) || module in setOf("com.android.art",
+            (verified && (module in FrameworkTrial.modules || module == ZygotePlugin.APEX)) ||
+            module in setOf("com.android.art",
                 "com.android.i18n", "com.android.conscrypt", STATS_APEX)) &&
             file.regular && file.size in 256..LIMIT, "Unsupported module file")
         fun payload(input: InputStream, expected: Long?): T = temporary { image ->

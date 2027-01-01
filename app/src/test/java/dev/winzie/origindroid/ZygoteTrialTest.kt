@@ -94,7 +94,7 @@ class ZygoteTrialTest {
         val fixtures = System.getenv("ORIGIN_FS_FIXTURES")
         assumeTrue(!fixtures.isNullOrBlank())
         val dir = File(requireNotNull(fixtures))
-        for (image in listOf("modules.erofs", "modules.ext4")) {
+        for (image in listOf("plugin.erofs", "plugin.ext4")) {
             Arm64Trial.inWorkspace(folder.newFolder()) { tmp ->
                 File(dir, image).inputStream().use { stream ->
                     val tree = ImageTree.open(RawImage(stream.channel, true), true)
@@ -104,7 +104,7 @@ class ZygoteTrialTest {
                     stager.prepareArt(tree, "dex\n039\u0000".toByteArray() + ByteArray(104), true)
                     stager.prepareBinder(tree, binary)
                     stager.prepareManager(tree, "fixture".toByteArray())
-                    stager.Framework(tree, null).prepare()
+                    stager.Framework(tree, null).prepare(zygote = true)
                     val program = File(root, APP_PROCESS)
                     val prior = program.readBytes()
                     assertFalse(File(root, ZYGOTE_PROBE).exists())

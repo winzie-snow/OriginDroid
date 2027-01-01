@@ -19,7 +19,7 @@ mke2fs -q -t ext4 -b 4096 -d "$src" -F "$dir/system.ext4" 8192
 # The generated header bytes are data for the inspector, never executable.
 export FIX_DIR="$dir"
 mkdir -p "$dir/runtime/"{bin,lib64/bionic} "$dir/art/"{lib64,bin,javalib} \
-    "$dir/stats/"{lib64,bin} \
+    "$dir/stats/"{lib64,bin} "$dir/adbd/"{lib64,bin} \
     "$dir/modules/system/"{apex,bin,lib64,etc/init/hw} "$dir/modules/etc/vintf"
 python3 - <<'PY'
 import os,random,struct,zipfile
@@ -63,6 +63,12 @@ record("runtime/bin/linker64")
 for name in ("libc","libdl","libm"):
     record("runtime/lib64/bionic/"+name+".so")
 record("art/lib64/libart.so",["libc.so","libnativeloader.so","libstatspull.so"])
+# This root is dlopened only during the Zygote trial. No executable guest code.
+record("art/lib64/libadbconnection.so",["libart.so","libadbconnection_client.so"])
+record("adbd/lib64/libadbconnection_client.so",["libclient_fixture.so","libc.so"])
+record("adbd/lib64/libunrelated.so")
+record("adbd/bin/adbd")
+record("libclient_fixture.so",["libadbconnection_client.so","libm.so"])
 # The stats dependency is deliberately absent from system/lib64. The
 # generated library reaches a second module file and then a system file.
 record("stats/lib64/libstatspull.so",["libstatssocket.so","libc.so"])
@@ -143,6 +149,7 @@ fragment(base/"art",["/apex/com.android.art/javalib/"+j+".jar"
 fragment(apex/"com.android.i18n",["/apex/com.android.i18n/javalib/core-icu4j.jar"])
 fragment(apex/"com.android.conscrypt",["/apex/com.android.conscrypt/javalib/conscrypt.jar"])
 fragment(base/"modules/system",["/system/framework/framework.jar","/system_ext/framework/fixture.jar"])
+fragment(base/"adbd",["/apex/com.android.adbd/javalib/never.jar"])
 # Only the selected boot JARs should bring in JNI. Include a cycle, an
 # unused service, a Bionic decoy and a previously unseen guest dependency.
 connect=base/"tethering"
@@ -191,6 +198,7 @@ ln -s /apex/com.android.runtime/bin/linker64 "$dir/modules/system/bin/linker64"
 mkfs.erofs -zlz4 "$dir/runtime.img" "$dir/runtime"
 mkfs.erofs -zlz4 "$dir/os.statsd.img" "$dir/stats"
 mke2fs -q -t ext4 -b 4096 -d "$dir/art" -F "$dir/art.img" 4096
+mke2fs -q -t ext4 -b 4096 -d "$dir/adbd" -F "$dir/adbd.img" 4096
 python3 - <<'PY'
 from pathlib import Path
 import os,io,zipfile
@@ -202,6 +210,9 @@ def package(name,entry,payload,codec=zipfile.ZIP_STORED,version=7):
             z.writestr("apex_manifest.pb",bytes([10,len(name)])+name.encode()+bytes([16,version]))
             z.writestr(entry, payload,compress_type=codec)
         return b.getvalue()
+adbd=package("com.android.adbd","apex_payload.img",(base/"adbd.img").read_bytes())
+(base/"adbd.apex").write_bytes(adbd)
+(base/"adbd.capex").write_bytes(package("com.android.adbd","original_apex",adbd,zipfile.ZIP_DEFLATED))
 for module in ("art","runtime","os.statsd"):
     name="com.android."+module
     body=(base/(module+".img")).read_bytes()
@@ -221,6 +232,34 @@ mkfs.erofs -zlz4 "$dir/modules.erofs" "$dir/modules"
 mkfs.erofs -zlz4hc -C16384 "$dir/large.erofs" "$dir/modules"
 mkfs.erofs -Elegacy-compress -zlz4 "$dir/legacy.erofs" "$dir/modules"
 mke2fs -q -t ext4 -b 4096 -d "$dir/modules" -F "$dir/modules.ext4" 16384
+
+# Native-only APEX, compressed alias, regular platform fallback and bad providers.
+plugin="$dir/plugin"
+cp -a "$dir/modules" "$plugin"
+apex="$plugin/system/apex/com.android.adbd.apex"
+client="$plugin/system/lib64/libadbconnection_client.so"
+ln -s /apex/com.android.adbd/lib64/libadbconnection_client.so "$client"
+cp "$dir/adbd.apex" "$apex"
+mkfs.erofs -zlz4 "$dir/plugin-missing-edge.erofs" "$plugin"
+cp "$dir/libclient_fixture.so" "$plugin/system/lib64/"
+mkfs.erofs -zlz4 "$dir/plugin.erofs" "$plugin"
+cp "$dir/modules/system/apex/com.android.runtime.apex" "$apex"
+mkfs.erofs -zlz4 "$dir/plugin-identity.erofs" "$plugin"
+rm "$apex"
+mkdir -p "$plugin/system_ext/apex"
+cp "$dir/adbd.capex" "$plugin/system_ext/apex/com.google.android.adbd.capex"
+mke2fs -q -t ext4 -b 4096 -d "$plugin" -F "$dir/plugin.ext4" 16384
+rm "$plugin/system_ext/apex/com.google.android.adbd.capex"
+cp -a "$dir/adbd" "$plugin/system/apex/com.android.adbd"
+private="$plugin/system/apex/com.android.adbd/lib64/libadbconnection_client.so"
+printf '\076\000' | dd of="$private" bs=1 seek=18 conv=notrunc status=none
+mkfs.erofs -zlz4 "$dir/plugin-wrong-abi.erofs" "$plugin"
+unlink "$private"
+ln -s libunrelated.so "$private"
+mkfs.erofs -zlz4 "$dir/plugin-symlink.erofs" "$plugin"
+unlink "$client"
+cp "$dir/adbd/lib64/libadbconnection_client.so" "$client"
+mkfs.erofs -zlz4 "$dir/plugin-platform.erofs" "$plugin"
 
 # A symlink to the old implementation must never satisfy the exact request.
 cp -a "$dir/modules" "$dir/codec"

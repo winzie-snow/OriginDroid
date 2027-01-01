@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Standalone guest-only Binder trial. The server is a one-request test peer.
 // A different, fresh driver is used for the real Android manager inquiry.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -175,6 +178,30 @@ static int check_graphics(void) {
     return 0;
 }
 
+// Search only the plugin handle and its dependency graph. Never separately
+// load a client to make a missing edge pass. Do not call any of these exports.
+static const char *symbol_origin(void *handle, const char *name) {
+    void *symbol = dlsym(handle, name);
+    Dl_info info = {0};
+    return symbol && dladdr(symbol, &info) ? info.dli_fname : NULL;
+}
+
+static int check_art_plugin(void) {
+    void *handle = dlopen("libadbconnection.so", RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        const char *error = dlerror();
+        if (error) fprintf(stderr, "ART plugin dlopen failed: %.512s\n", error);
+        return 48;
+    }
+    const char *init = symbol_origin(handle, "ArtPlugin_Initialize");
+    const char *deinit = symbol_origin(handle, "ArtPlugin_Deinitialize");
+    if (!init || !deinit || strcmp(init, deinit)) return 49;
+    const char *client = symbol_origin(handle, "adbconnection_client_new");
+    if (!client || !strcmp(init, client)) return 50;
+    printf("OD32_PLUGIN %s\nOD32_CLIENT %s\n", init, client);
+    return 0;
+}
+
 #ifdef __ANDROID__
 // Match ART's boot-class lookup inside the guest. Check the symbol's
 // defining file without calling JNI_OnLoad or starting a runtime or service.
@@ -207,6 +234,7 @@ static int check_connectivity(void) {
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "check-graphics")) return check_graphics();
+    if (argc == 2 && !strcmp(argv[1], "check-art-plugin")) return check_art_plugin();
 #ifdef __ANDROID__
     if (argc == 2 && !strcmp(argv[1], "check-connectivity")) return check_connectivity();
     // Read with the staged Android libc. A sent message alone is insufficient.

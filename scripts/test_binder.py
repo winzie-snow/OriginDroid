@@ -57,6 +57,51 @@ def smoke_graphics(root):
     print("Graphics dlopen, three missing exports and lookup-only success passed on synthetic libraries.")
 
 
+def smoke_art_plugin(root):
+    """Use real dlopen and dependencies. No ART initialization or ADB connection."""
+    folder = root / "art-plugin"
+    folder.mkdir()
+    probe = folder / "probe"
+    plugin = folder / "libadbconnection.so"
+    client = folder / "libadbconnection_client.so"
+    cc = ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2"]
+    subprocess.run(cc + ["guest-probe/binder_probe.c", "-ldl", "-o", probe], check=True)
+
+    def build(path, exports, link=False):
+        # Any call to the exported entry points would crash the process.
+        code = "".join(f"void {s}(void) {{ __builtin_trap(); }}\n" for s in exports)
+        libs = ["-Wl,--no-as-needed", "-L", folder, "-ladbconnection_client"] if link else []
+        subprocess.run(cc + ["-shared", "-fPIC", "-x", "c", "-", "-o", path] + libs,
+                       input=code, text=True, check=True)
+
+    def check(status, *args):
+        result = subprocess.run([probe, "check-art-plugin", *args], capture_output=True,
+                                text=True, env={"LD_LIBRARY_PATH": str(folder)}, timeout=5)
+        assert result.returncode == status, result
+        assert result.stdout == ("" if status else f"OD32_PLUGIN {plugin}\nOD32_CLIENT {client}\n")
+        return result.stderr
+
+    symbols = ["ArtPlugin_Initialize", "ArtPlugin_Deinitialize"]
+    build(client, ["adbconnection_client_new"])
+    build(plugin, symbols, link=True)
+    client.unlink()
+    assert client.name in check(48)
+    build(client, ["unrelated"])
+    check(50)
+    build(client, ["adbconnection_client_new"])
+    for symbol in symbols:
+        build(plugin, [symbol], link=True)
+        check(49)
+    build(plugin, symbols)  # A client on disk alone cannot pass.
+    check(50)
+    build(plugin, symbols + ["adbconnection_client_new"])
+    check(50)
+    build(plugin, symbols, link=True)
+    check(0)
+    check(10, str(plugin))
+    print("ART plugin lookup passed with a synthetic dependency, missing client and bad exports.")
+
+
 def smoke_binder(engine, loader, fs):
     work = fs.parent
     binder = work / "binderd"

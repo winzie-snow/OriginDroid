@@ -71,7 +71,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
     private fun module(tree: ImageTree, base: String, key: String, read: (ImageTree, String) -> Unit) {
         val path = "${base}apex/$key"
         val paths = mutableListOf(path, "$path.apex", "$path.capex")
-        if (key in FrameworkTrial.modules) {
+        if (key in FrameworkTrial.modules || key == ZygotePlugin.APEX) {
             // A packaging alias never changes the required APEX manifest identity.
             val alias = key.replaceFirst("com.android.", "com.google.android.")
             paths += "${base}apex/$alias.apex"
@@ -416,11 +416,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             tree.find("system_ext")?.directory == true -> "system_ext/"
             else -> base + "system_ext/"
         }
-        private val sources = buildMap<String, Pair<ImageTree, String>> {
+        private fun findSources(modules: Set<String>) = buildMap<String, Pair<ImageTree, String>> {
             for ((image, prefix) in listOf(tree to base, ext to extBase)) {
                 val dir = image.find(prefix + "apex")?.takeIf { it.directory } ?: continue
                 val names = image.children(dir).keys
-                for (key in FrameworkTrial.modules) {
+                for (key in modules) {
                     val alias = key.replaceFirst("com.android.", "com.google.android.")
                     if (listOf(key, "$key.apex", "$key.capex", "$alias.apex", "$alias.capex").any { it in names }) {
                         layout(put(key, image to prefix) == null, "Duplicate framework module $key")
@@ -428,8 +428,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 }
             }
         }
+        private val sources = findSources(FrameworkTrial.modules)
         private fun open(key: String, read: (ImageTree, String) -> Unit) {
-            val (image, prefix) = sources[key] ?: throw LayoutError("Missing framework module $key")
+            // Keep native-only providers out of bootJars and the general fallback list.
+            val packages = if (key == ZygotePlugin.APEX) findSources(setOf(key)) else sources
+            val (image, prefix) = packages[key] ?: throw LayoutError("Missing framework module $key")
             try { module(image, prefix, key, read) }
             catch (e: LayoutError) { throw LayoutError("$key · ${e.message}") }
         }
@@ -470,7 +473,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             return shared
         }
 
-        fun prepare(): List<String> {
+        fun prepare(zygote: Boolean = false): List<String> {
             copy(tree, base + "bin/app_process64", APP_PROCESS)
             val binary = TrialElf.read(output(APP_PROCESS))
             report += "app_process64 · ARM64 · PT_INTERP ${ManagerLinker.describe(binary.interpreter)}"
@@ -510,7 +513,16 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                         }
                     }
                 } catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
-                if (name == android) layout(elf.interpreter == null, "Expected a shared $name")
+                if (name == android || name == ZygotePlugin.NAME || name == ZygotePlugin.CLIENT)
+                    layout(elf.interpreter == null, "Expected a shared $name")
+                if (zygote && name == ZygotePlugin.NAME) {
+                    layout(path == ZygotePlugin.PATH, "Shadowed guest $name")
+                    report += "Zygote ART plugin · $path · ARM64 ELF"
+                }
+                if (zygote && name == ZygotePlugin.CLIENT) {
+                    layout(path in ZygotePlugin.clients, "Unexpected guest provider for $name")
+                    report += "Zygote ART client · $path · ARM64 ELF"
+                }
                 if (name in patches || name in helpers) report += "Checked ARM64 ELF · $path"
                 if (name == "libandroid_runtime.so") {
                     val versioned = elf.needed.filter { '@' in it }
@@ -539,6 +551,15 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                                 "/system/lib64/$name".also { copy(tree, base + "lib64/$name", it) }
                             ext.find(extBase + "lib64/$name")?.regular == true ->
                                 "/system_ext/lib64/$name".also { copy(ext, extBase + "lib64/$name", it) }
+                            zygote && name == ZygotePlugin.CLIENT -> {
+                                report += "$parent needs $name · checking ${ZygotePlugin.APEX}"
+                                val dir = ZygotePlugin.DIR
+                                open(ZygotePlugin.APEX) { image, prefix ->
+                                    copy(image, prefix + "lib64/$name", "$dir/$name")
+                                }
+                                extra += dir
+                                "$dir/$name"
+                            }
                             else -> { missing[name] = parent; continue }
                         }
                         resolve(name, path)
@@ -580,6 +601,13 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 else -> "$added additional libraries"
             }
             report += "HWUI · /system/lib64/$android · ARM64 ELF · $origin"
+            // ART requests this at runtime. Walk the plugin and its actual
+            // DT_NEEDED edges before freezing the guest linker configuration.
+            if (zygote) {
+                layout(output(ZygotePlugin.PATH).isFile, "Missing guest ART plugin ${ZygotePlugin.PATH}")
+                enqueue("Zygote ART", ZygotePlugin.NAME)
+                drain()
+            }
             var imports: Set<String>? = null
             val jars = bootJars { image, prefix, paths ->
                 imports = connectivity(image, prefix, paths, privateLibraries, ::enqueue)

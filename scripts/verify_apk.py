@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test31")
-    assert declares("OriginDroid Test 0.31") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test32")
+    assert declares("OriginDroid Test 0.32") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -51,6 +51,10 @@ with ZipFile(sys.argv[1]) as apk:
                                      b"com_android_tethering", b"android_dlopen_ext", b"dladdr", b"JNI_OnLoad",
                                      b"/apex/com.android.tethering/lib64/libframework-connectivity-tiramisu-jni.so",
                                      b"OD30_CONNECTIVITY"))
+    assert all(s in binder for s in (b"check-art-plugin", b"libadbconnection.so", b"ArtPlugin_Initialize",
+                                     b"ArtPlugin_Deinitialize", b"adbconnection_client_new",
+                                     b"OD32_PLUGIN", b"OD32_CLIENT"))
+    assert b"libadbconnection_client.so" not in binder  # never dlopen the client as a separate root
     assert 128 <= len(binder) <= 1048576 and binder[:6] == b"\x7fELF\x02\x01"
     assert binder[16:20] == b"\x03\x00\xb7\x00" and int.from_bytes(binder[24:32], 'little') > 0
     assert all(s in binder for s in (b"/system/bin/linker64", b"libc.so", b"OD20_REPLY",
@@ -72,7 +76,8 @@ with ZipFile(sys.argv[1]) as apk:
                                     b"OD24_OK", b"checkService", b"pingBinder", b"com.android.internal.os.ZygoteInit"))
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
     assert not any(b"LOriginProbe;" in part or b"LOriginFramework;" in part for part in dex)
-    assert not any(n.split("/")[-1] in ("app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so",
+    assert not any(n.split("/")[-1] in ("adb", "adbd", "libadbconnection.so", "libadbconnection_client.so",
+                                       "app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so",
                                        "libframework-connectivity-tiramisu-jni.so", "libframework-connectivity-jni.so",
                                        "framework-connectivity.jar", "framework-connectivity-t.jar")
                    for n in entries)
@@ -80,6 +85,9 @@ with ZipFile(sys.argv[1]) as apk:
                    b"Run Binder test", b"/system/bin/servicemanager", b"/system/bin/origin-binder",
                    b"Run framework test", b"/system/bin/app_process64", b"Framework test passed",
                    b"Run Zygote test", b"/system/bin/origin-zygote", b"Zygote listener test passed",
+                   b"check-art-plugin", b"OD32_PLUGIN", b"OD32_CLIENT", b"ART plugin lookup",
+                   b"/apex/com.android.art/lib64/libadbconnection.so", b"/apex/com.android.adbd/lib64",
+                   b"libadbconnection_client.so", b"Zygote ART client",
                    b"OD31_BOUND", b"OD31_CHILD", b"OD31_PRIMARY", b"OD31_POOL", b"OD31_STABLE", b"OD31_REAPED",
                    b"check-graphics", b"OD28_GRAPHICS", b"OD24_MAPPINGS", b"OD24_TRACE",
                    b"check-connectivity", b"OD30_CONNECTIVITY", b"Connectivity lookup", b"com_android_tethering",
