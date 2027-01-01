@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test32")
-    assert declares("OriginDroid Test 0.32") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test33")
+    assert declares("OriginDroid Test 0.33") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -51,6 +51,8 @@ with ZipFile(sys.argv[1]) as apk:
                                      b"com_android_tethering", b"android_dlopen_ext", b"dladdr", b"JNI_OnLoad",
                                      b"/apex/com.android.tethering/lib64/libframework-connectivity-tiramisu-jni.so",
                                      b"OD30_CONNECTIVITY"))
+    assert all(s in binder for s in (b"check-statsd", b"com_android_os_statsd", b"OD33_STATSD",
+                                     b"/apex/com.android.os.statsd/lib64/libstats_jni.so"))
     assert all(s in binder for s in (b"check-art-plugin", b"libadbconnection.so", b"ArtPlugin_Initialize",
                                      b"ArtPlugin_Deinitialize", b"adbconnection_client_new",
                                      b"OD32_PLUGIN", b"OD32_CLIENT"))
@@ -77,6 +79,7 @@ with ZipFile(sys.argv[1]) as apk:
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
     assert not any(b"LOriginProbe;" in part or b"LOriginFramework;" in part for part in dex)
     assert not any(n.split("/")[-1] in ("adb", "adbd", "libadbconnection.so", "libadbconnection_client.so",
+                                       "statsd", "libstats_jni.so", "framework-statsd.jar",
                                        "app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so",
                                        "libframework-connectivity-tiramisu-jni.so", "libframework-connectivity-jni.so",
                                        "framework-connectivity.jar", "framework-connectivity-t.jar")
@@ -91,6 +94,8 @@ with ZipFile(sys.argv[1]) as apk:
                    b"OD31_BOUND", b"OD31_CHILD", b"OD31_PRIMARY", b"OD31_POOL", b"OD31_STABLE", b"OD31_REAPED",
                    b"check-graphics", b"OD28_GRAPHICS", b"OD24_MAPPINGS", b"OD24_TRACE",
                    b"check-connectivity", b"OD30_CONNECTIVITY", b"Connectivity lookup", b"com_android_tethering",
+                   b"check-statsd", b"OD33_STATSD", b"StatsD lookup", b"com_android_os_statsd",
+                   b"/apex/com.android.os.statsd/javalib/framework-statsd.jar", b"libstats_jni.so", b"StatsD JNI",
                    b"/apex/com.android.tethering/lib64", b"libframework-connectivity-tiramisu-jni.so",
                    b"libframework-connectivity-jni.so", b"framework-connectivity-t.jar",
                    b"DT_NEEDED #", b"dependencies", b"versioned", b"@major.minor[.patch]", b"Checked ARM64 ELF",

@@ -32,14 +32,18 @@ internal object ArtTrial {
     // The dir rules match the executable, not library search locations.
     // Bionic can keep /proc/self/exe when realpath fails in the trial root.
     fun linkerConfig(binder: Boolean = false, extra: List<String> = emptyList(),
-                     connectivityImports: Set<String>? = null): String = buildString {
+                     connectivityImports: Set<String>? = null, statsJni: Boolean = false): String = buildString {
         val ns = ConnectivityJni.NAMESPACE
-        val additional = if (connectivityImports == null) "" else ",$ns"
+        val additional = buildList {
+            add("com_android_art")
+            if (connectivityImports != null) add(ns)
+            if (statsJni) add(StatsJni.NAMESPACE)
+        }
         appendLine("dir.art = ${DALVIK.substringBeforeLast('/')}")
         if (binder) appendLine("dir.art = /system/bin")
         appendLine("dir.art = /proc/self")
         appendLine("[art]")
-        appendLine("additional.namespaces = com_android_art$additional")
+        appendLine("additional.namespaces = ${additional.joinToString(",")}")
         appendLine("namespace.default.isolated = true")
         appendLine("namespace.default.visible = true")
         appendLine("namespace.default.search.paths = ${(libraryDirs + extra).joinToString(":")}")
@@ -47,6 +51,16 @@ internal object ArtTrial {
         appendLine("namespace.com_android_art.visible = true")
         appendLine("namespace.com_android_art.links = default")
         appendLine("namespace.com_android_art.link.default.shared_libs = ${coreJni.joinToString(":")}")
+        if (statsJni) {
+            // ART already uses libstatssocket in default. Route only the JNI
+            // root there so both callers share a single copy of its dependencies.
+            require(binder)
+            val stats = "namespace.${StatsJni.NAMESPACE}"
+            appendLine("$stats.isolated = true")
+            appendLine("$stats.visible = true")
+            appendLine("$stats.links = default")
+            appendLine("$stats.link.default.shared_libs = ${StatsJni.LIB}")
+        }
         if (connectivityImports != null) {
             require(binder && ConnectivityJni.DIR !in extra)
             require(connectivityImports.all { TrialElf.libraryName.matches(it) })

@@ -4,6 +4,20 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.33 · StatsD JNI
+
+**0.32 phone result.** On the Meizu Lucky 08, the verified PD2309 adbd APEX supplied the missing ARM64 client. The lookup resolved the ART plugin and client symbols. The framework tool passed through the Java Binder ping and exited zero. Zygote started with two idle, unlinked sockets. ART aborted with signal 6 while looking up `com_android_os_statsd` for `framework-statsd.jar`. Neither listener was confirmed.
+
+**Cause.** Android 15 [uses the caller’s APEX namespace](https://github.com/aosp-mirror-neo/platform_art/blob/android15-release/libnativeloader/native_loader.cpp#L283-L305) for native loads from a boot JAR. [StatsLog](https://github.com/aosp-mirror-neo/platform_packages_modules_StatsD/blob/android15-release/framework/java/android/util/StatsLog.java#L45-L50) loads `stats_jni`. The [StatsD APEX](https://github.com/aosp-mirror-neo/platform_packages_modules_StatsD/blob/android15-release/apex/Android.bp#L27-L36) includes [libstats_jni.so](https://github.com/aosp-mirror-neo/platform_packages_modules_StatsD/blob/android15-release/framework/Android.bp#L106-L115) alongside the socket and pull libraries used by ART. The 0.32 report identified the JAR and namespace. The native library still needs confirmation on PD2309.
+
+**Change.** Select the JNI library only for the exact API 35 boot JAR, whether the module or system fragment lists it. Read the ARM64 library from the same verified APEX. Reject symlinks, programs, shadow copies and unresolved dependencies before writing the config. The isolated, visible StatsD namespace links to the default namespace for this one library. This reuses the existing StatsD directory and the socket library already used by ART. No new search directory, daemon, host library or permission is needed.
+
+**Evidence.** A separate guest helper requests the exported namespace, opens the library there by basename and checks that [JNI_OnLoad](https://github.com/aosp-mirror-neo/platform_packages_modules_StatsD/blob/android15-release/framework/jni/android_util_StatsLog.cpp#L79-L90) belongs to the exact guest file. It never calls the entry point. Its result is diagnostic. The same two-listener, child cleanup and private registry checks still decide the Zygote result.
+
+**Synthetic tests.** EROFS and ext4 fixtures combine StatsD, connectivity and the ART plugin. They exercise inactive and system-supplied boot fragments, a shared socket library, a transitive cycle, invalid JNI roots and a missing dependency. Each namespace probe requires its own stdout marker and a clean exit. Neither can satisfy the listener test.
+
+**0.33 phone test pending.** Keep 0.5 installed and leave 12 GB free. In the separate .test33 app, select the repaired PD2309 ZIP under **Firmware** and tap **Run Zygote test**. Review **Copy preview** for **StatsD JNI**, **StatsD lookup** and the section from **Preparing guest Zygote** through cleanup. Include the first earlier failure if preparation stops.
+
 ## 0.32 · Zygote ART plugin
 
 **0.31 phone result.** The Meizu Lucky 08 passed the PD2309 framework and private registry checks through the Java Binder ping and clean tool exit. The supervisor confirmed two idle, unlinked sockets and created the child. ART aborted during runtime initialization because the guest default namespace could not resolve `libadbconnection_client.so` for `libadbconnection.so`. The child died from signal 6 before the supervisor saw either listener. This identifies a gap in guest staging. The provider on this phone remains to be confirmed.
@@ -14,7 +28,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Tests.** Disposable Linux libraries exercise missing dependencies, missing or misplaced symbols and a successful lookup. Generated EROFS and ext4 images exercise regular and compressed APEX packages, a platform client, a transitive dependency, isolation from the framework-only action, wrong identity, wrong ABI and symlink rejection.
 
-**0.32 phone test pending.** Keep 0.5 and leave 12 GB free. In the separate .test32 app select the repaired PD2309 ZIP under **Firmware** and tap **Run Zygote test**. Review **Copy preview** for the two **Zygote ART** paths, **ART plugin lookup** and the section from **Preparing guest Zygote** through cleanup. Include the first earlier failure if preparation stops.
+**Historical 0.32 steps.** See 0.33 for the phone result. The adbd module supplied the client without starting the daemon.
 
 ## 0.31 · Zygote listeners
 
@@ -454,7 +468,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the 0.32 ART plugin lookup, lazy Zygote listeners and cleanup. If confirmed, evaluate resource and class preload separately before any fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the 0.33 StatsD lookup, lazy Zygote listeners and cleanup. If confirmed, evaluate resource and class preload separately before any fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

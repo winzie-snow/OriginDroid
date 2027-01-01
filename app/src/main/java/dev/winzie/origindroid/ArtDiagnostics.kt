@@ -76,7 +76,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false) {
                 val line = raw.trim().take(4096)
                 if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line ||
                     "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line ||
-                    "OD30_" in line || "OD31_" in line || "OD32_" in line) continue
+                    "OD30_" in line || "OD31_" in line || "OD32_" in line || "OD33_" in line) continue
                 if (frameLine.containsMatchIn(line)) {
                     // An incidental JNI_CreateJavaVM in a backtrace is not
                     // evidence of a JNI violation. Keep only ART call names.

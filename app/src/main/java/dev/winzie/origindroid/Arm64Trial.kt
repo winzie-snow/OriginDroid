@@ -196,10 +196,8 @@ internal object Arm64Trial {
                         FrameworkTrial.verifyGraphics(result)
                         report += "$label · libandroid.so opened · both AHardwareBuffer conversions and ANativeWindow_fromSurface resolved"
                     }
-                    GuestLookup.CONNECTIVITY -> {
-                        FrameworkTrial.verifyConnectivity(result)
-                        report += "$label · ${ConnectivityJni.NAMESPACE} exported · ${ConnectivityJni.T_LIB} opened · JNI_OnLoad resolved"
-                    }
+                    GuestLookup.CONNECTIVITY, GuestLookup.STATSD ->
+                        report += FrameworkTrial.verifyBootJni(lookup, result)
                     GuestLookup.ART_PLUGIN -> {
                         FrameworkTrial.verifyArtPlugin(result)
                         report += "$label · ${ZygotePlugin.NAME} opened · plugin and client symbols resolved"
@@ -252,7 +250,7 @@ internal object Arm64Trial {
             probe != null -> "ART"
             else -> "file"
         }
-        val report = mutableListOf("OriginDroid 0.32 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.33 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -290,6 +288,8 @@ internal object Arm64Trial {
                                 checkLookup(tool, guest, work, report, progress, GuestLookup.GRAPHICS)
                                 if (ConnectivityJni.T_JAR in bootJars)
                                     checkLookup(tool, guest, work, report, progress, GuestLookup.CONNECTIVITY)
+                                if (StatsJni.JAR in bootJars)
+                                    checkLookup(tool, guest, work, report, progress, GuestLookup.STATSD)
                                 if (zygote != null)
                                     checkLookup(tool, guest, work, report, progress, GuestLookup.ART_PLUGIN)
                                 bootJars

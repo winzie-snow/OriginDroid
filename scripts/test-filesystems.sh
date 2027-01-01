@@ -22,7 +22,7 @@ mkdir -p "$dir/runtime/"{bin,lib64/bionic} "$dir/art/"{lib64,bin,javalib} \
     "$dir/stats/"{lib64,bin} "$dir/adbd/"{lib64,bin} \
     "$dir/modules/system/"{apex,bin,lib64,etc/init/hw} "$dir/modules/etc/vintf"
 python3 - <<'PY'
-import os,random,struct,zipfile
+import os,random,shutil,struct,zipfile
 from pathlib import Path
 base=Path(os.environ["FIX_DIR"])
 header = b'\x7fELF\x02\x01\x01' + bytes(9) + b'\x03\0\xb7\0' + bytes(44)
@@ -150,6 +150,17 @@ fragment(apex/"com.android.i18n",["/apex/com.android.i18n/javalib/core-icu4j.jar
 fragment(apex/"com.android.conscrypt",["/apex/com.android.conscrypt/javalib/conscrypt.jar"])
 fragment(base/"modules/system",["/system/framework/framework.jar","/system_ext/framework/fixture.jar"])
 fragment(base/"adbd",["/apex/com.android.adbd/javalib/never.jar"])
+# The boot JNI root shares libstatssocket with ART and needs a new platform
+# dependency. Leave the original standalone ART fixtures untouched.
+stats=base/"stats-jni"
+shutil.copytree(base/"stats",stats)
+statsjar="/apex/com.android.os.statsd/javalib/framework-statsd.jar"
+jar(stats,"framework-statsd")
+fragment(stats,[statsjar])
+fragment(base/"stats-system-fragment",["/system/framework/framework.jar","/system_ext/framework/fixture.jar",statsjar])
+record("stats-jni/lib64/libstats_jni.so",["libstatssocket.so","libstats_fixture.so","libc.so"])
+record("stats-jni/lib64/libc.so",["libmust_not_load.so"])
+record("libstats_fixture.so",["libstats_jni.so","libm.so"])
 # Only the selected boot JARs should bring in JNI. Include a cycle, an
 # unused service, a Bionic decoy and a previously unseen guest dependency.
 connect=base/"tethering"
@@ -199,6 +210,7 @@ mkfs.erofs -zlz4 "$dir/runtime.img" "$dir/runtime"
 mkfs.erofs -zlz4 "$dir/os.statsd.img" "$dir/stats"
 mke2fs -q -t ext4 -b 4096 -d "$dir/art" -F "$dir/art.img" 4096
 mke2fs -q -t ext4 -b 4096 -d "$dir/adbd" -F "$dir/adbd.img" 4096
+mke2fs -q -t ext4 -b 4096 -d "$dir/stats-jni" -F "$dir/stats-jni.img" 2048
 python3 - <<'PY'
 from pathlib import Path
 import os,io,zipfile
@@ -213,6 +225,7 @@ def package(name,entry,payload,codec=zipfile.ZIP_STORED,version=7):
 adbd=package("com.android.adbd","apex_payload.img",(base/"adbd.img").read_bytes())
 (base/"adbd.apex").write_bytes(adbd)
 (base/"adbd.capex").write_bytes(package("com.android.adbd","original_apex",adbd,zipfile.ZIP_DEFLATED))
+(base/"stats-jni.apex").write_bytes(package("com.android.os.statsd","apex_payload.img",(base/"stats-jni.img").read_bytes()))
 for module in ("art","runtime","os.statsd"):
     name="com.android."+module
     body=(base/(module+".img")).read_bytes()
@@ -289,6 +302,37 @@ cp -a "$dir/tethering" "$module"
 cp "$dir/libplatform_net.so" "$network/system/lib64/"
 mkfs.erofs -zlz4 "$dir/network.erofs" "$network"
 mke2fs -q -t ext4 -b 4096 -d "$network" -F "$dir/network.ext4" 16384
+
+# Exercise StatsD alongside the connectivity and Zygote plugin dependencies.
+stats="$dir/stats-framework"
+cp -a "$network" "$stats"
+stats_module="$stats/system/apex/com.android.os.statsd"
+cp "$dir/stats-jni.apex" "$stats_module.apex"
+cp "$dir/adbd.apex" "$stats/system/apex/com.android.adbd.apex"
+cp "$dir/libclient_fixture.so" "$dir/libstats_fixture.so" "$stats/system/lib64/"
+mkfs.erofs -zlz4 "$dir/stats-jni.erofs" "$stats"
+mke2fs -q -t ext4 -b 4096 -d "$stats" -F "$dir/stats-jni.ext4" 16384
+rm "$stats_module.apex"
+cp -a "$dir/stats-jni" "$stats_module"
+rm "$stats_module/etc/classpaths/bootclasspath.pb"
+mkfs.erofs -zlz4 "$dir/stats-jni-inactive.erofs" "$stats"
+cp "$dir/stats-system-fragment/etc/classpaths/bootclasspath.pb" "$stats/system/etc/classpaths/"
+mkfs.erofs -zlz4 "$dir/stats-jni-system.erofs" "$stats"
+rm "$stats/system/lib64/libstats_fixture.so"
+mkfs.erofs -zlz4 "$dir/stats-jni-missing-edge.erofs" "$stats"
+cp "$dir/libstats_fixture.so" "$stats/system/lib64/"
+statslib="$stats_module/lib64/libstats_jni.so"
+# A platform copy must never rescue an invalid or absent JNI root in the APEX.
+cp "$statslib" "$stats/system/lib64/"
+printf '\076\000' | dd of="$statslib" bs=1 seek=18 conv=notrunc status=none
+mkfs.erofs -zlz4 "$dir/stats-jni-wrong-abi.erofs" "$stats"
+cp "$dir/probe.elf" "$statslib"
+mkfs.erofs -zlz4 "$dir/stats-jni-program.erofs" "$stats"
+rm "$statslib"
+mkfs.erofs -zlz4 "$dir/stats-jni-missing.erofs" "$stats"
+ln -s /system/lib64/libstats_jni.so "$statslib"
+mkfs.erofs -zlz4 "$dir/stats-jni-symlink.erofs" "$stats"
+
 # A system fragment can also supply the JAR. Ignore an inactive sibling.
 rm "$module/etc/classpaths/bootclasspath.pb"
 cp "$dir/t-system/etc/classpaths/bootclasspath.pb" "$network/system/etc/classpaths/"

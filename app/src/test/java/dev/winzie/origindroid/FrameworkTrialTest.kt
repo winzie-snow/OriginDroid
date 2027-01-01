@@ -136,29 +136,40 @@ class FrameworkTrialTest {
         assertFalse("passed" in FrameworkTrial.interrupted(nonce, ok))
     }
 
-    @Test fun fixedNamespaceProbeRequiresIndependentCleanStdout() {
+    @Test fun bootJniProbesRequireIndependentCleanStdoutAndTheirOwnNamespace() {
         val guest = TrialRoot(folder.newFolder(), "", null)
         val tool = folder.newFile()
-        val probe = FrameworkTrial.lookupCommand(tool, guest, GuestLookup.CONNECTIVITY)
-        assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
-            listOf(BINDER_PROBE, "check-connectivity"), probe.command())
-        assertFalse(probe.command().any { "binderfs" in it || "cmdline" in it || it == APP_PROCESS })
-        assertFalse(probe.environment().keys.any { it.startsWith("LD_") || it == "BOOTCLASSPATH" })
-        val ok = "OD30_CONNECTIVITY\n"
-        FrameworkTrial.verifyConnectivity(TrialResult(0, ok))
-        for (bad in listOf(TrialResult(0, "", ok), TrialResult(0, ok + ok), TrialResult(0, "OD28_GRAPHICS"),
-            TrialResult(134, ok), TrialResult(0, ok, "using default configuration instead"))) {
-            assertThrows(LayoutError::class.java) { FrameworkTrial.verifyConnectivity(bad) }
-        }
-        for ((code, label) in listOf(44 to "namespace API", 45 to "com_android_tethering",
-            46 to "libframework-connectivity-tiramisu-jni.so", 47 to "JNI_OnLoad")) {
-            val error = assertThrows(LayoutError::class.java) {
-                FrameworkTrial.verifyConnectivity(TrialResult(code, "", "/data/user/PRIVATE/file"))
+        val net = "OD30_CONNECTIVITY\n"
+        val stats = "OD33_STATSD\n"
+        fun check(lookup: GuestLookup, command: String, ns: String, lib: String, ok: String, other: String) {
+            val probe = FrameworkTrial.lookupCommand(tool, guest, lookup)
+            assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
+                listOf(BINDER_PROBE, command), probe.command())
+            assertFalse(probe.command().any { "binderfs" in it || "cmdline" in it || it == APP_PROCESS })
+            assertFalse(probe.environment().keys.any { it.startsWith("LD_") || it == "BOOTCLASSPATH" })
+            val success = FrameworkTrial.verifyBootJni(lookup, TrialResult(0, ok))
+            assertTrue(ns in success && lib in success && "JNI_OnLoad resolved" in success)
+            for (bad in listOf(TrialResult(0, "", ok), TrialResult(0, ok + ok), TrialResult(0, "OD28_GRAPHICS"),
+                TrialResult(0, other), TrialResult(0, ok + other), TrialResult(134, ok),
+                TrialResult(0, ok, "using default configuration instead"))) {
+                assertThrows(LayoutError::class.java) { FrameworkTrial.verifyBootJni(lookup, bad) }
             }
-            assertTrue(label in error.message.orEmpty())
-            assertFalse("PRIVATE" in error.message.orEmpty())
+            for ((code, label) in listOf(44 to "namespace API", 45 to ns, 46 to lib, 47 to "JNI_OnLoad")) {
+                val error = assertThrows(LayoutError::class.java) {
+                    FrameworkTrial.verifyBootJni(lookup, TrialResult(code, "", "/data/user/PRIVATE/file"))
+                }
+                assertTrue(label in error.message.orEmpty())
+                assertFalse("PRIVATE" in error.message.orEmpty())
+            }
+            assertThrows(LayoutError::class.java) { FrameworkTrial.verify(nonce, TrialResult(0, ok), mutableListOf()) }
+            assertThrows(LayoutError::class.java) { ZygoteTrial.verify(TrialResult(0, ok)) }
         }
-        assertThrows(LayoutError::class.java) { FrameworkTrial.verify(nonce, TrialResult(0, ok), mutableListOf()) }
+        check(GuestLookup.CONNECTIVITY, "check-connectivity", "com_android_tethering",
+            "libframework-connectivity-tiramisu-jni.so", net, stats)
+        check(GuestLookup.STATSD, "check-statsd", "com_android_os_statsd", "libstats_jni.so", stats, net)
+        assertThrows(IllegalArgumentException::class.java) {
+            FrameworkTrial.verifyBootJni(GuestLookup.ART_PLUGIN, TrialResult(0, stats))
+        }
     }
 
     @Test fun artPluginLookupRequiresDistinctGuestOwnersAndAnIndependentCleanExit() {
@@ -396,6 +407,86 @@ class FrameworkTrialTest {
                     assertTrue("libadbconnection_client.so needs libclient_fixture.so" in lines)
                 assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
             }
+        }
+    }
+
+    @Test fun statsNamespaceLinksOnlyTheSelectedJniRootAndPreservesTheExistingArtSearchPath() {
+        assertFalse("com_android_os_statsd" in ArtTrial.linkerConfig())
+        assertFalse("com_android_os_statsd" in ArtTrial.linkerConfig(true))
+        assertThrows(IllegalArgumentException::class.java) { ArtTrial.linkerConfig(statsJni = true) }
+        val ns = "namespace.com_android_os_statsd"
+        val config = ArtTrial.linkerConfig(true, statsJni = true).lines()
+        assertTrue("additional.namespaces = com_android_art,com_android_os_statsd" in config)
+        assertEquals(listOf("$ns.isolated = true", "$ns.visible = true", "$ns.links = default",
+            "$ns.link.default.shared_libs = libstats_jni.so"), config.filter { it.startsWith("$ns.") })
+        assertEquals(ArtTrial.linkerConfig(true).lines().filter { it.startsWith("namespace.default.") },
+            config.filter { it.startsWith("namespace.default.") })
+    }
+
+    @Test fun activeStatsJarSharesTheArtSocketLibraryAndCoexistsWithConnectivityAndZygote() {
+        for (format in listOf("erofs", "ext4")) {
+            withFramework("stats-jni.$format") { framework, root, lines, _ ->
+                assertFalse(File(root, StatsJni.PATH).exists())
+                val socket = File(root, "$STATS_LIB64/libstatssocket.so")
+                val before = socket.readBytes()
+                val active = framework.prepare(zygote = true)
+                assertTrue(StatsJni.JAR in active && ConnectivityJni.T_JAR in active)
+                assertArrayEquals(before, socket.readBytes())
+                assertEquals(setOf("libstats_jni.so", "libstatssocket.so", "libstatspull.so"),
+                    File(root, STATS_LIB64).list()!!.toSet())
+                for (file in listOf(StatsJni.PATH, StatsJni.JAR, "/system/lib64/libstats_fixture.so")) {
+                    val staged = File(root, file)
+                    assertTrue(file, staged.isFile)
+                    assertFalse(Files.getPosixFilePermissions(staged.toPath()).any { it.name.endsWith("WRITE") })
+                }
+                assertFalse(File(root, "/apex/$STATS_APEX/bin").exists())
+                assertTrue(lines.any { "StatsD JNI" in it && StatsJni.PATH in it })
+                assertFalse(lines.any { "JNI_OnLoad resolved" in it })
+                val config = File(root, "$APP_CONFIG/ld.config.txt").readLines()
+                assertTrue("additional.namespaces = com_android_art,com_android_tethering,com_android_os_statsd" in config)
+                assertTrue("namespace.com_android_os_statsd.link.default.shared_libs = libstats_jni.so" in config)
+                assertFalse(config.any { "allow_all" in it })
+                val dirs = config.single { it.startsWith("namespace.default.search.paths = ") }.substringAfter(" = ").split(':')
+                assertTrue(ZygotePlugin.DIR in dirs && ConnectivityJni.DIR !in dirs)
+                for (name in ArtTrial.statsLibraries + StatsJni.LIB)
+                    assertEquals(listOf(STATS_LIB64), dirs.filter { File(root, "$it/$name").isFile })
+            }
+        }
+    }
+
+    @Test fun statsJniFollowsTheActiveBootFragmentEvenWhenSuppliedBySystem() {
+        withFramework("stats-jni-inactive.erofs") { framework, root, lines, _ ->
+            assertFalse(StatsJni.JAR in framework.prepare())
+            assertFalse(File(root, StatsJni.PATH).exists())
+            assertFalse(File(root, "/system/lib64/libstats_fixture.so").exists())
+            assertFalse(lines.any { "StatsD JNI" in it })
+            assertFalse(StatsJni.NAMESPACE in File(root, "$APP_CONFIG/ld.config.txt").readText())
+        }
+        withFramework("stats-jni-system.erofs") { framework, root, _, _ ->
+            assertTrue(StatsJni.JAR in framework.prepare())
+            assertTrue(File(root, StatsJni.PATH).isFile)
+            assertTrue(StatsJni.NAMESPACE in File(root, "$APP_CONFIG/ld.config.txt").readText())
+        }
+    }
+
+    @Test fun refuseBadStatsJniBeforeWritingConfigEvenWithAPlatformCopy() {
+        for ((variant, reason) in listOf("symlink" to "Missing regular guest file", "missing" to "Missing regular guest file",
+            "program" to "Expected a shared", "wrong-abi" to "Expected an ARM64",
+            "missing-edge" to "Incomplete app_process64 library set")) {
+            withFramework("stats-jni-$variant.erofs") { framework, root, lines, _ ->
+                val error = assertThrows(LayoutError::class.java) { framework.prepare() }
+                assertTrue(error.message, reason in error.message.orEmpty())
+                if (variant == "missing-edge") assertTrue("libstats_jni.so needs libstats_fixture.so" in lines)
+                else assertTrue(StatsJni.LIB in error.message.orEmpty())
+                assertFalse(File(root, "/system/lib64/${StatsJni.LIB}").exists())
+                assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
+            }
+        }
+        withFramework("stats-jni.erofs") { framework, root, _, _ ->
+            File(root, "/system/lib64/${StatsJni.LIB}").writeText("decoy")
+            val error = assertThrows(LayoutError::class.java) { framework.prepare() }
+            assertTrue("Shadowed guest libstats_jni.so" in error.message.orEmpty())
+            assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
         }
     }
 

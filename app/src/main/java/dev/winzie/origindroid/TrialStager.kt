@@ -513,7 +513,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                         }
                     }
                 } catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
-                if (name == android || name == ZygotePlugin.NAME || name == ZygotePlugin.CLIENT)
+                if (name == android || name == StatsJni.LIB || name == ZygotePlugin.NAME || name == ZygotePlugin.CLIENT)
                     layout(elf.interpreter == null, "Expected a shared $name")
                 if (zygote && name == ZygotePlugin.NAME) {
                     layout(path == ZygotePlugin.PATH, "Shadowed guest $name")
@@ -609,20 +609,33 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 drain()
             }
             var imports: Set<String>? = null
-            val jars = bootJars { image, prefix, paths ->
-                imports = connectivity(image, prefix, paths, privateLibraries, ::enqueue)
+            val jars = bootJars { key, image, prefix, paths ->
+                if (key == ConnectivityJni.APEX)
+                    imports = connectivity(image, prefix, paths, privateLibraries, ::enqueue)
+                if (key == STATS_APEX && StatsJni.JAR in paths) {
+                    // The JNI file and JAR must come from this same verified
+                    // APEX. A platform copy cannot stand in for either one.
+                    if (StatsJni.LIB !in libraries)
+                        copy(image, prefix + "lib64/${StatsJni.LIB}", StatsJni.PATH)
+                    val owners = (ArtTrial.libraryDirs + extra).filter { output("$it/${StatsJni.LIB}").isFile }
+                    layout(owners == listOf(STATS_LIB64), "Shadowed guest ${StatsJni.LIB}")
+                    enqueue("framework-statsd.jar", StatsJni.LIB)
+                }
                 checkCount()
             }
             // Opening another provider during an APEX read would reuse its
             // scratch file. Resolve queued platform edges only after it closes.
             drain()
-            val config = ArtTrial.linkerConfig(true, extra.toList(), imports)
+            val statsJni = StatsJni.JAR in jars
+            if (statsJni) report += "StatsD JNI · ${StatsJni.PATH} · ARM64 ELF · dependencies checked"
+            val config = ArtTrial.linkerConfig(true, extra.toList(), imports, statsJni)
             writeBytes("/$APP_CONFIG/ld.config.txt", config.toByteArray())
             if (imports != null) report += "Framework linker · ${ConnectivityJni.NAMESPACE} · isolated and visible in config"
+            if (statsJni) report += "Framework linker · ${StatsJni.NAMESPACE} · isolated and visible in config"
             return jars
         }
 
-        private fun bootJars(tethering: (ImageTree, String, List<String>) -> Unit): List<String> {
+        private fun bootJars(stageJni: (String, ImageTree, String, List<String>) -> Unit): List<String> {
             val props = listOf("build.prop", "etc/build.prop").flatMap { path ->
                 val file = tree.find(base + path)
                 if (file?.regular == true) tree.prefix(file, 262144)?.toString(Charsets.UTF_8)?.lines().orEmpty()
@@ -667,8 +680,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                     val paths = names + parts.getValue("system").filter { FrameworkTrial.moduleOf(it) == key }
                     for (path in paths)
                         jar(image, prefix + path.removePrefix("/apex/$key/"), path)
-                    if (key == ConnectivityJni.APEX && bad.isEmpty())
-                        tethering(image, prefix, paths)
+                    if (paths.isNotEmpty() && bad.isEmpty()) stageJni(key, image, prefix, paths)
                 }
             }
             val ordered = FrameworkTrial.ordered(parts)

@@ -11,11 +11,19 @@ internal const val FRAMEWORK = "/system/framework/framework.jar"
 internal enum class GuestLookup(val mode: String, val label: String) {
     GRAPHICS("check-graphics", "Graphics lookup"),
     CONNECTIVITY("check-connectivity", "Connectivity lookup"),
+    STATSD("check-statsd", "StatsD lookup"),
     ART_PLUGIN("check-art-plugin", "ART plugin lookup")
 }
 
+// android.util.StatsLog loads this JNI library from the boot class path.
+internal object StatsJni {
+    const val NAMESPACE = "com_android_os_statsd"
+    const val JAR = "/apex/$STATS_APEX/javalib/framework-statsd.jar"
+    const val LIB = "libstats_jni.so"
+    const val PATH = "$STATS_LIB64/$LIB"
+}
+
 // The boot classes in TrafficStats and NetworkUtils call System.loadLibrary.
-// Only these two boot JARs select additional native roots for this trial.
 internal object ConnectivityJni {
     const val APEX = "com.android.tethering"
     const val NAMESPACE = "com_android_tethering"
@@ -139,18 +147,24 @@ internal object FrameworkTrial {
             "Missing or unexpected ART plugin origins")
     }
 
-    fun verifyConnectivity(result: TrialResult) {
+    fun verifyBootJni(lookup: GuestLookup, result: TrialResult): String {
+        val (namespace, library, marker) = when (lookup) {
+            GuestLookup.CONNECTIVITY -> Triple(ConnectivityJni.NAMESPACE, ConnectivityJni.T_LIB, "OD30_CONNECTIVITY")
+            GuestLookup.STATSD -> Triple(StatsJni.NAMESPACE, StatsJni.LIB, "OD33_STATSD")
+            else -> throw IllegalArgumentException("Expected a boot JNI lookup")
+        }
         layout(!result.configRejected(), "Guest linker configuration rejected")
         val error = when (result.exit) {
             44 -> "Guest namespace API unavailable"
-            45 -> "Missing exported ${ConnectivityJni.NAMESPACE}"
-            46 -> "Cannot open ${ConnectivityJni.T_LIB} · ${result.hint()}"
-            47 -> "Unconfirmed JNI_OnLoad origin in ${ConnectivityJni.T_LIB}"
+            45 -> "Missing exported $namespace"
+            46 -> "Cannot open $library · ${result.hint()}"
+            47 -> "Unconfirmed JNI_OnLoad origin in $library"
             else -> result.hint()
         }
         layout(result.exit == 0, error)
-        layout(result.text.lines().filter { it.startsWith("OD30_") } == listOf("OD30_CONNECTIVITY"),
-            "Missing or unexpected connectivity evidence")
+        layout(result.text.lines().filter { it.startsWith("OD") } == listOf(marker),
+            "Missing or unexpected evidence for $namespace")
+        return "${lookup.label} · $namespace exported · $library opened · JNI_OnLoad resolved"
     }
 
     // This separate process can diagnose a bad dlopen before Java starts.

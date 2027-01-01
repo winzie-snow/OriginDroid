@@ -205,9 +205,7 @@ static int check_art_plugin(void) {
 #ifdef __ANDROID__
 // Match ART's boot-class lookup inside the guest. Check the symbol's
 // defining file without calling JNI_OnLoad or starting a runtime or service.
-static int check_connectivity(void) {
-    static const char library[] = "libframework-connectivity-tiramisu-jni.so";
-    static const char origin[] = "/apex/com.android.tethering/lib64/libframework-connectivity-tiramisu-jni.so";
+static int check_boot_jni(const char *ns_name, const char *library, const char *origin, const char *marker) {
     void *libdl = dlopen("libdl_android.so", RTLD_NOW);
     if (!libdl) return 44;
     typedef struct android_namespace_t *(*get_ns_fn)(const char *);
@@ -215,19 +213,18 @@ static int check_connectivity(void) {
     if (!get_ns) return 44;
     android_dlextinfo info = {
         .flags = ANDROID_DLEXT_USE_NAMESPACE,
-        .library_namespace = get_ns("com_android_tethering"),
+        .library_namespace = get_ns(ns_name),
     };
     if (!info.library_namespace) return 45;
     void *handle = android_dlopen_ext(library, RTLD_NOW, &info);
     if (!handle) {
         const char *error = dlerror();
-        if (error) fprintf(stderr, "Connectivity dlopen failed: %.512s\n", error);
+        if (error) fprintf(stderr, "%s dlopen failed: %.512s\n", library, error);
         return 46;
     }
-    void *symbol = dlsym(handle, "JNI_OnLoad");
-    Dl_info owner = {0};
-    if (!symbol || !dladdr(symbol, &owner) || !owner.dli_fname || strcmp(owner.dli_fname, origin)) return 47;
-    puts("OD30_CONNECTIVITY");
+    const char *owner = symbol_origin(handle, "JNI_OnLoad");
+    if (!owner || strcmp(owner, origin)) return 47;
+    puts(marker);
     return 0;
 }
 #endif
@@ -236,7 +233,12 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "check-graphics")) return check_graphics();
     if (argc == 2 && !strcmp(argv[1], "check-art-plugin")) return check_art_plugin();
 #ifdef __ANDROID__
-    if (argc == 2 && !strcmp(argv[1], "check-connectivity")) return check_connectivity();
+    if (argc == 2 && !strcmp(argv[1], "check-connectivity"))
+        return check_boot_jni("com_android_tethering", "libframework-connectivity-tiramisu-jni.so",
+            "/apex/com.android.tethering/lib64/libframework-connectivity-tiramisu-jni.so", "OD30_CONNECTIVITY");
+    if (argc == 2 && !strcmp(argv[1], "check-statsd"))
+        return check_boot_jni("com_android_os_statsd", "libstats_jni.so",
+            "/apex/com.android.os.statsd/lib64/libstats_jni.so", "OD33_STATSD");
     // Read with the staged Android libc. A sent message alone is insufficient.
     if (argc == 2 && !strcmp(argv[1], "read-ready")) {
         char value[PROP_VALUE_MAX] = {0};
