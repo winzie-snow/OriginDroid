@@ -360,6 +360,14 @@ printf 'test' > "$system/usr/hyphen-data/hyph-en-us.hyb"
 printf 'test' > "$system/usr/hyphen-data/unrelated.hyb"
 mkfs.erofs -zlz4 "$dir/eager.erofs" "$eager"
 mke2fs -q -t ext4 -b 4096 -d "$eager" -F "$dir/eager.ext4" 16384
+# Two sparse font containers plus the small assets exceed the old 256 MiB
+# limit. The stager must stream and verify the full logical files.
+for font in LargeA LargeB; do
+    printf '%s' "$font" > "$system/fonts/$font.ttc"
+    truncate -s 128M "$system/fonts/$font.ttc"
+done
+mke2fs -q -t ext4 -b 4096 -d "$eager" -F "$dir/eager-large.ext4" 98304
+rm "$system/fonts/LargeA.ttc" "$system/fonts/LargeB.ttc"
 rm "$system/lib64/libpreload_fixture.so"
 mkfs.erofs -zlz4 "$dir/eager-missing-edge.erofs" "$eager"
 cp "$dir/preload-edge.elf" "$system/lib64/libpreload_fixture.so"

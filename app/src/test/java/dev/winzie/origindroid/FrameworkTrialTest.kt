@@ -439,7 +439,8 @@ class FrameworkTrialTest {
                 assertTrue("namespace.com_android_conscrypt.link.default.shared_libs = libjavacrypto.so" in config.lines())
                 assertFalse("allow_all" in config || "vendor" in config)
                 assertTrue("Preload · /system/etc/preloaded-classes · 4 entries · read back" in lines)
-                assertTrue("Preload · 2 font configs · 2 fonts · 1 hyphenation files" in lines)
+                assertTrue(lines.any { "font configs ×2 (24 bytes) · fonts ×2 (8 bytes) · hyphenation files ×1 (4 bytes)" in it })
+                assertTrue("Preload · text assets verified · 5 files · SHA-256 read-back" in lines)
                 assertTrue(lines.any { "5 additional framework JARs" in it })
                 for (path in listOf(PreloadInputs.CLASSES, ConscryptJni.PATH, "/system/lib64/libjnigraphics.so",
                     "/system/lib64/libpreload_fixture.so", "/system/fonts/Example-Regular.ttf", "/system/fonts/Fallback.ttc",
@@ -454,6 +455,28 @@ class FrameworkTrialTest {
                     "system/usr/hyphen-data/unrelated.hyb", "system_ext/framework/androidx.window.sidecar.jar"))
                     assertFalse(Files.exists(File(root, path).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
             }
+        }
+    }
+
+    @Test fun eagerStagesMoreThan256MiBAndFinishesLinkerSetup() {
+        withFramework("eager-large.ext4") { framework, root, lines, _ ->
+            framework.prepare(TrialSource.X100, preload = true)
+            val bytes = 128L * 1048576
+            assertTrue(lines.any { "text assets · ${2 * bytes + 36} bytes" in it })
+            assertTrue("Preload · text assets verified · 7 files · SHA-256 read-back" in lines)
+            for (name in listOf("LargeA", "LargeB")) {
+                val font = File(root, "system/fonts/$name.ttc")
+                assertEquals(bytes, font.length())
+                assertFalse(Files.getPosixFilePermissions(font.toPath()).any { it.name.endsWith("WRITE") })
+                java.io.RandomAccessFile(font, "r").use {
+                    val header = ByteArray(name.length)
+                    it.readFully(header)
+                    assertArrayEquals(name.toByteArray(), header)
+                    it.seek(bytes - 1)
+                    assertEquals(0, it.read())
+                }
+            }
+            assertTrue(File(root, "$APP_CONFIG/ld.config.txt").isFile)
         }
     }
 

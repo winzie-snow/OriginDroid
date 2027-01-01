@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test35")
-    assert declares("OriginDroid Test 0.35") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test36")
+    assert declares("OriginDroid Test 0.36") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -83,6 +83,7 @@ with ZipFile(sys.argv[1]) as apk:
                                     b"/system/lib64/libandroid.so", b"OD24_MAPPINGS", b"OD24_TRACE", b"android.os.Trace", b"isEnabled",
                                     b"OD24_OK", b"checkService", b"pingBinder", b"com.android.internal.os.ZygoteInit"))
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
+    assert not any(b"text assets exceed 256 MiB" in part for part in dex)
     assert not any(b"LOriginProbe;" in part or b"LOriginFramework;" in part for part in dex)
     assert not any(n.split("/")[-1] in ("adb", "adbd", "libadbconnection.so", "libadbconnection_client.so",
                                        "statsd", "libstats_jni.so", "framework-statsd.jar", "libvivo_runtime.so",
@@ -99,6 +100,7 @@ with ZipFile(sys.argv[1]) as apk:
                    b"Run preload test", b"--eager-preload", b"Zygote preload test passed", b"OD35_EAGER",
                    b"OD35_CLASSES", b"OD35_RESOURCES", b"/system/etc/preloaded-classes", b"libjnigraphics.so",
                    b"config.disable_renderscript", b"ro.zygote.disable_gl_preload", b"android.test.base.jar",
+                   b"text assets verified", b"text storage short by", b"hyphenation files",
                    b"check-conscrypt", b"com_android_conscrypt", b"OD35_CONSCRYPT", b"Conscrypt lookup",
                    b"/apex/com.android.conscrypt/lib64/libjavacrypto.so", b"font_fallback.xml",
                    b"check-art-plugin", b"OD32_PLUGIN", b"OD32_CLIENT", b"ART plugin lookup",

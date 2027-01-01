@@ -25,7 +25,7 @@ internal object TrialImages {
     // developer.android.com/topic/generic-system-image/releases, Android 15 QPR2,
     // aosp_arm64-exp-BP1A.250405.005.C1-13151952-61d23231.zip (no GMS).
     private const val GOOGLE_SHA256 = "61d232315ad773bd4820c76c175efe6a61cd8a9a257508db588032be213e15f7"
-    private const val RESERVE = 2048L * 1048576
+    private const val RESERVE = TrialBudget.SCRATCH_RESERVE
 
     private fun x100(file: FileChannel, out: FileChannel, work: File, progress: (String) -> Unit,
                       ota: OtaLayout, name: String) {

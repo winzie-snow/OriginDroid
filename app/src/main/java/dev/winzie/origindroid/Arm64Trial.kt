@@ -253,7 +253,7 @@ internal object Arm64Trial {
             probe != null -> "ART"
             else -> "file"
         }
-        val report = mutableListOf("OriginDroid 0.35 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.36 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")

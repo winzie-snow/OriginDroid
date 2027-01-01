@@ -23,12 +23,12 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                            private val progress: (String) -> Unit) {
     private val root = File(work, "rootless/rootfs")
     private val reader = ApexReader(work, true, progress)
-    private var budget = 768L * 1048576
+    private val budget = TrialBudget()
     private fun output(path: String) = File(root, path.removePrefix("/"))
 
-    private fun write(path: String, size: Long, transfer: (FileOutputStream, MessageDigest) -> Unit): String {
-        layout(size in 1..minOf(128L * 1048576, budget), "Trial file exceeds the size limit")
-        budget -= size
+    private fun write(path: String, size: Long, allowance: TrialBudget = budget,
+                      transfer: (FileOutputStream, MessageDigest) -> Unit): String {
+        allowance.charge(size)
         val dest = output(path)
         val parent = requireNotNull(dest.parentFile)
         layout((parent.isDirectory || parent.mkdirs()) && dest.createNewFile(), "Cannot create private trial file")
@@ -53,10 +53,10 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         return expected.trialHex()
     }
 
-    private fun copy(tree: ImageTree, src: String, dst: String): String {
+    private fun copy(tree: ImageTree, src: String, dst: String, allowance: TrialBudget = budget): String {
         val file = tree.find(src)?.takeIf { it.regular }
             ?: throw LayoutError("Missing regular guest file $dst")
-        return write(dst, file.size) { stream, hash ->
+        return write(dst, file.size, allowance) { stream, hash ->
             var offset = 0L
             while (offset < file.size) {
                 progress("Preparing ${dst.substringAfterLast('/')}…")
@@ -539,18 +539,14 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 val parent = tree.find(base + dir)?.takeIf { it.directory } ?: return
                 for (name in tree.children(parent).keys) {
                     if (match.matches(name) && ".." !in name) asset("$dir/$name")
-                    layout(assets.size <= 640, "Preload · too many text assets")
+                    layout(assets.size <= TrialBudget.TEXT_FILES, "Preload · too many text assets")
                 }
             }
             select("fonts", PreloadInputs.font)
             select("usr/hyphen-data", PreloadInputs.dictionary)
-            val size = assets.values.sum()
-            layout(size <= 256L * 1048576, "Preload · text assets exceed 256 MiB")
-            budget += size
-            for (path in assets.keys) copy(tree, base + path, "/system/$path")
-            val fonts = assets.keys.count { it.startsWith("fonts/") }
-            val rules = assets.keys.count { it.startsWith("etc/") }
-            report += "Preload · $rules font configs · $fonts fonts · ${assets.size - fonts - rules} hyphenation files"
+            budget.stageText(assets, report, { work.usableSpace }) { path, text ->
+                copy(tree, base + path, "/system/$path", text)
+            }
         }
 
         fun prepare(zygoteSource: TrialSource? = null, preload: Boolean = false): List<String> {
