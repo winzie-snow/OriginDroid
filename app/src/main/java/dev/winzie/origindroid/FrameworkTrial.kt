@@ -8,6 +8,20 @@ internal const val APP_PROCESS = "/system/bin/app_process64"
 internal const val APP_CONFIG = "framework-linkerconfig"
 internal const val FRAMEWORK = "/system/framework/framework.jar"
 
+// The boot classes in TrafficStats and NetworkUtils call System.loadLibrary.
+// Only these two boot JARs select additional native roots for this trial.
+internal object ConnectivityJni {
+    const val APEX = "com.android.tethering"
+    const val NAMESPACE = "com_android_tethering"
+    const val DIR = "/apex/$APEX/lib64"
+    const val T_JAR = "/apex/$APEX/javalib/framework-connectivity-t.jar"
+    const val T_LIB = "libframework-connectivity-tiramisu-jni.so"
+    val roots = mapOf(
+        T_JAR to T_LIB,
+        "/apex/$APEX/javalib/framework-connectivity.jar" to "libframework-connectivity-jni.so"
+    )
+}
+
 /** The host app never loads guest classes. Only validated paths in the
  * verified image can contribute to the new guest process's class path. */
 internal object FrameworkTrial {
@@ -98,11 +112,26 @@ internal object FrameworkTrial {
             "-b", "/dev/urandom:/dev/urandom:ro", "-b",
             File(guest.root, APP_CONFIG).absolutePath + ":/linkerconfig:ro")
 
-    fun graphicsCommand(tool: File, guest: TrialRoot): ProcessBuilder {
-        val args = launcher(tool, guest) + listOf("--", BINDER_PROBE, "check-graphics")
+    fun lookupCommand(tool: File, guest: TrialRoot, connectivity: Boolean): ProcessBuilder {
+        val mode = if (connectivity) "check-connectivity" else "check-graphics"
+        val args = launcher(tool, guest) + listOf("--", BINDER_PROBE, mode)
         return ProcessBuilder(args).directory(guest.root).apply {
             ArtTrial.environment(environment(), "")
         }
+    }
+
+    fun verifyConnectivity(result: TrialResult) {
+        layout(!result.configRejected(), "Guest linker configuration rejected")
+        val error = when (result.exit) {
+            44 -> "Guest namespace API unavailable"
+            45 -> "Missing exported ${ConnectivityJni.NAMESPACE}"
+            46 -> "Cannot open ${ConnectivityJni.T_LIB} · ${result.hint()}"
+            47 -> "Unconfirmed JNI_OnLoad origin in ${ConnectivityJni.T_LIB}"
+            else -> result.hint()
+        }
+        layout(result.exit == 0, error)
+        layout(result.text.lines().filter { it.startsWith("OD30_") } == listOf("OD30_CONNECTIVITY"),
+            "Missing or unexpected connectivity evidence")
     }
 
     // This separate process can diagnose a bad dlopen before Java starts.

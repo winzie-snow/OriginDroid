@@ -31,12 +31,15 @@ internal object ArtTrial {
     // those requests back to the same guest objects, with no second Bionic.
     // The dir rules match the executable, not library search locations.
     // Bionic can keep /proc/self/exe when realpath fails in the trial root.
-    fun linkerConfig(binder: Boolean = false, extra: List<String> = emptyList()): String = buildString {
+    fun linkerConfig(binder: Boolean = false, extra: List<String> = emptyList(),
+                     connectivityImports: Set<String>? = null): String = buildString {
+        val ns = ConnectivityJni.NAMESPACE
+        val additional = if (connectivityImports == null) "" else ",$ns"
         appendLine("dir.art = ${DALVIK.substringBeforeLast('/')}")
         if (binder) appendLine("dir.art = /system/bin")
         appendLine("dir.art = /proc/self")
         appendLine("[art]")
-        appendLine("additional.namespaces = com_android_art")
+        appendLine("additional.namespaces = com_android_art$additional")
         appendLine("namespace.default.isolated = true")
         appendLine("namespace.default.visible = true")
         appendLine("namespace.default.search.paths = ${(libraryDirs + extra).joinToString(":")}")
@@ -44,6 +47,17 @@ internal object ArtTrial {
         appendLine("namespace.com_android_art.visible = true")
         appendLine("namespace.com_android_art.links = default")
         appendLine("namespace.com_android_art.link.default.shared_libs = ${coreJni.joinToString(":")}")
+        if (connectivityImports != null) {
+            require(binder && ConnectivityJni.DIR !in extra)
+            require(connectivityImports.all { TrialElf.libraryName.matches(it) })
+            appendLine("namespace.$ns.isolated = true")
+            appendLine("namespace.$ns.visible = true")
+            appendLine("namespace.$ns.search.paths = ${ConnectivityJni.DIR}")
+            if (connectivityImports.isNotEmpty()) {
+                appendLine("namespace.$ns.links = default")
+                appendLine("namespace.$ns.link.default.shared_libs = ${connectivityImports.sorted().joinToString(":")}")
+            }
+        }
     }
 
     private val classPath = jars.joinToString(":")

@@ -120,6 +120,22 @@ class ArtDiagnosticsTest {
         assertFalse(lines.any { "OD28_" in it })
     }
 
+    @Test fun lateLinkerCauseSurvivesTraceAndCappedErrorsWithoutLeakingPaths() {
+        val logs = ArtDiagnostics()
+        logs.send("java.lang.UnsatisfiedLinkError: android.os.Trace.nativeIsTagEnabled", 6)
+        repeat(60) { logs.send("other failure $it", 6) }
+        logs.send("dlopen failed: library libfixture.so not found in namespace com_android_tethering /data/user/PRIVATE", 6)
+        logs.send("Abort message: Error finding ns com_android_tethering for APEX location", 7)
+        logs.stderr("Error: OD30_CONNECTIVITY")
+        val lines = logs.failure(true)
+        assertTrue("sample capped" in lines.first())
+        assertTrue("Error finding ns" in lines[1])
+        assertTrue(lines.any { "Trace.nativeIsTagEnabled" in it })
+        assertTrue(lines.any { "libfixture.so" in it && "[private]" in it })
+        assertFalse(lines.any { "PRIVATE" in it || "OD30_" in it })
+        assertTrue(lines.size <= 12)
+    }
+
     @Test fun boundedBurstsReserveFatalAndStderrWithoutCrossStepState() {
         val logs = ArtDiagnostics()
         repeat(150) { logs.send("warning $it · could not open boot image", 5) }

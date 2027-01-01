@@ -183,17 +183,23 @@ internal object Arm64Trial {
 
     // Isolate loader diagnostics from the manager and app_process64. A failed
     // symbol check is advisory. Process limits and cancellation still apply.
-    private fun checkGraphics(tool: File, guest: TrialRoot, work: File, report: MutableList<String>,
-                              progress: (String) -> Unit) {
+    private fun checkLookup(tool: File, guest: TrialRoot, work: File, report: MutableList<String>,
+                            progress: (String) -> Unit, connectivity: Boolean) {
+        val label = if (connectivity) "Connectivity lookup" else "Graphics lookup"
         val diagnostics = ArtDiagnostics()
         TrialLog.open(guest.root).use { log ->
-            val result = invoke(work, FrameworkTrial.graphicsCommand(tool, guest), "libandroid.so graphics lookup",
+            val result = invoke(work, FrameworkTrial.lookupCommand(tool, guest, connectivity), label,
                 progress, log, diagnostics, 40)
             try {
-                FrameworkTrial.verifyGraphics(result)
-                report += "Graphics lookup · libandroid.so opened · both AHardwareBuffer conversions and ANativeWindow_fromSurface resolved"
+                if (connectivity) {
+                    FrameworkTrial.verifyConnectivity(result)
+                    report += "$label · ${ConnectivityJni.NAMESPACE} exported · ${ConnectivityJni.T_LIB} opened · JNI_OnLoad resolved"
+                } else {
+                    FrameworkTrial.verifyGraphics(result)
+                    report += "$label · libandroid.so opened · both AHardwareBuffer conversions and ANativeWindow_fromSurface resolved"
+                }
             } catch (e: LayoutError) {
-                report += "Graphics lookup · ${e.message}"
+                report += "$label · ${e.message}"
                 report += diagnostics.failure(log != null)
             }
         }
@@ -232,7 +238,7 @@ internal object Arm64Trial {
         require(binder == null || probe != null)
         require(!framework || binder != null)
         val kind = if (framework) "framework" else if (binder != null) "Binder" else if (probe == null) "file" else "ART"
-        val report = mutableListOf("OriginDroid 0.29 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.30 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -254,8 +260,7 @@ internal object Arm64Trial {
                             val linker = stager.prepareManager(tree, BinderTrial.currentContext())
                             val jars = if (framework) {
                                 report += "Preparing Android framework"
-                                val files = stager.Framework(tree, ext)
-                                files.nativeFiles()
+                                val bootJars = stager.Framework(tree, ext).prepare()
                                 val check = FrameworkTrial.command(tool, guest)
                                 val diagnostics = ArtDiagnostics()
                                 TrialLog.open(guest.root).use { log ->
@@ -268,8 +273,10 @@ internal object Arm64Trial {
                                     }
                                 }
                                 report += "app_process64 · framework, Binder and runtime libc.so resolved"
-                                checkGraphics(tool, guest, work, report, progress)
-                                files.bootJars()
+                                checkLookup(tool, guest, work, report, progress, connectivity = false)
+                                if (ConnectivityJni.T_JAR in bootJars)
+                                    checkLookup(tool, guest, work, report, progress, connectivity = true)
+                                bootJars
                             } else emptyList()
                             val targets = if (framework) stager.prepareFrameworkLookups() else emptyList()
                             trial.manager(linker, { pid, message -> stager.publishReady(pid, message, framework) },

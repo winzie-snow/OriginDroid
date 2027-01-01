@@ -1,8 +1,22 @@
-# OriginDroid handoff · 2026-12-31
+# OriginDroid handoff · 2027-01-01
 
 ## Current milestone
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
+
+## 0.30 · Connectivity JNI
+
+**0.29 phone result.** The PD2309 trial checked the 51 boot JARs and registered the manager. The private registry stayed active after denying one reader lookup with the default service mapping. The framework tool exited 134 before the first Java checkpoint. Its abort message identified a missing or unexported `com_android_tethering` namespace for `framework-connectivity-t.jar`. The Trace native error appeared again. Its relationship to the abort remains unknown.
+
+**Diagnosis.** Android 15 [looks up the namespace for a boot caller's APEX](https://github.com/aosp-mirror-neo/platform_art/blob/android15-release/libnativeloader/native_loader.cpp#L283-L305) and [aborts when the export is missing](https://github.com/aosp-mirror-neo/platform_art/blob/android15-release/libnativeloader/native_loader.cpp#L80-L91). The earlier framework configuration exported only default and ART. The Android 15 [connectivity module](https://github.com/LineageOS/android_packages_modules_Connectivity/blob/lineage-22.2/Tethering/apex/Android.bp#L86-L91) includes two framework JNI libraries. [TrafficStats](https://github.com/LineageOS/android_packages_modules_Connectivity/blob/lineage-22.2/framework-t/src/android/net/TrafficStats.java#L66) requests the Tiramisu library and [NetworkUtils](https://github.com/LineageOS/android_packages_modules_Connectivity/blob/lineage-22.2/framework/src/android/net/NetworkUtils.java#L46) requests the other. The abort identifies the caller JAR. The exact device class and requested library still need confirmation.
+
+**Change.** Derive the JNI roots from the two known connectivity JARs selected by the API 35 boot fragments. Stage their regular ARM64 shared objects and local dependencies from the verified tethering APEX. Resolve other dependencies with the guest library walk. Keep Bionic, ART, nativehelper and libandroid in the default namespace. The isolated, visible connectivity namespace searches only its staged lib64 directory and imports the exact external ELF dependencies. The default search path no longer includes tethering as a fallback provider. The 512-library and 768 MiB staging limits apply, with at most 64 private libraries. No tethering service starts. The separate ART, manager and private registry policies are unchanged.
+
+**Evidence.** Before manager startup, run the linker listing and graphics probe against the final framework configuration. If the T JAR is active, a separate guest helper asks Bionic for the exported namespace, opens `libframework-connectivity-tiramisu-jni.so` there with immediate relocation and checks the owner of `JNI_OnLoad`. It never calls the function. The result is advisory. Only the actual framework tool can confirm Java entry, Trace, API, Parcel, Binder and exit. Keep a bounded sample of late linker failures even when earlier errors fill the preview.
+
+**Synthetic coverage.** Generated EROFS and ext4 inputs exercise a private dependency cycle, an unused service library, a Bionic decoy and a new system import. Additional fixtures exercise system-supplied JAR selection, wrong ABI, symlink and missing-dependency rejection. Tests check the exact namespace links, command, marker, failure codes and redaction. These do not execute Vivo firmware.
+
+**0.30 phone test pending.** Keep 0.5 and leave 12 GB free. In the separate .test30 APK, select the repaired PD2309 ZIP under **Firmware** and tap **Run framework test**. Review **Copy preview** from **Preparing Android framework** through exit. Include the connectivity lines, first Java checkpoint or earlier failure and any diagnostics. No init, Zygote, system_server or launcher starts.
 
 ## 0.29 · Private registry lookups
 
@@ -16,7 +30,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Synthetic coverage.** Native tests check rejected lookups and a subsequent manager find on the private test transport. JVM tests check the table, order, bounds, process identity and command construction. Generated EROFS and ext4 filesystems exercise the read-only inputs. None executes phone firmware.
 
-**0.29 phone test pending.** Keep the working 0.5 installation and allow 12 GB free. In the separate .test29 build select the repaired PD2309 ZIP in Firmware and tap **Run framework test**. Keep it open. Review **Copy preview** from **Starting app_process64** onward, or capture an earlier stop. Include any denied lookup, last checkpoint and diagnostics. No init, Zygote, system_server or launcher starts.
+**Historical 0.29 steps.** See 0.30 for the result. Keep the working 0.5 installation and allow 12 GB free. In the separate .test29 build select the repaired PD2309 ZIP in Firmware and tap **Run framework test**. Keep it open. Review **Copy preview** from **Starting app_process64** onward, or capture an earlier stop. Include any denied lookup, last checkpoint and diagnostics. No init, Zygote, system_server or launcher starts.
 
 ## 0.28 · Framework graphics lookup
 
@@ -414,7 +428,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the private registry decisions, framework startup and Java Binder lookup in 0.29. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the 0.30 connectivity lookup, framework startup, Trace and Java Binder result. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

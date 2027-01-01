@@ -60,7 +60,7 @@ class FrameworkTrialTest {
         assertTrue(File(session, "binderfs").absolutePath + ":/dev/binderfs" in args)
         assertTrue(File(root.root, "$APP_CONFIG/cmdline").absolutePath + ":/proc/self/cmdline:ro" in args)
         assertFalse(pre.command().any { "cmdline" in it })
-        assertFalse(FrameworkTrial.graphicsCommand(tool, root).command().any { "cmdline" in it })
+        assertFalse(FrameworkTrial.lookupCommand(tool, root, connectivity = false).command().any { "cmdline" in it })
         assertTrue("--owners" in args && "--host-user" in args)
         assertFalse(args.any { it in setOf("--service-trial", "--init", "--zygote", "--start-system-server",
             "--application", "su", "/dev/binder") || it.startsWith("/proc:") || it.startsWith("/sys:") })
@@ -84,7 +84,7 @@ class FrameworkTrialTest {
     @Test fun isolatedGraphicsLookupNeedsItsOwnCleanResultAndNoBinderOrJava() {
         val guest = TrialRoot(folder.newFolder(), "", null)
         val tool = folder.newFile()
-        val probe = FrameworkTrial.graphicsCommand(tool, guest)
+        val probe = FrameworkTrial.lookupCommand(tool, guest, connectivity = false)
         assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
             listOf(BINDER_PROBE, "check-graphics"), probe.command())
         assertFalse(probe.command().any { "binderfs" in it || it == APP_PROCESS })
@@ -134,6 +134,43 @@ class FrameworkTrialTest {
         assertTrue("Trace.isEnabled()" in interrupted)
         assertFalse("passed" in interrupted || "OD24_" in interrupted)
         assertFalse("passed" in FrameworkTrial.interrupted(nonce, ok))
+    }
+
+    @Test fun fixedNamespaceProbeRequiresIndependentCleanStdout() {
+        val guest = TrialRoot(folder.newFolder(), "", null)
+        val tool = folder.newFile()
+        val probe = FrameworkTrial.lookupCommand(tool, guest, connectivity = true)
+        assertEquals(FrameworkTrial.command(tool, guest).command().dropLast(3) +
+            listOf(BINDER_PROBE, "check-connectivity"), probe.command())
+        assertFalse(probe.command().any { "binderfs" in it || "cmdline" in it || it == APP_PROCESS })
+        assertFalse(probe.environment().keys.any { it.startsWith("LD_") || it == "BOOTCLASSPATH" })
+        val ok = "OD30_CONNECTIVITY\n"
+        FrameworkTrial.verifyConnectivity(TrialResult(0, ok))
+        for (bad in listOf(TrialResult(0, "", ok), TrialResult(0, ok + ok), TrialResult(0, "OD28_GRAPHICS"),
+            TrialResult(134, ok), TrialResult(0, ok, "using default configuration instead"))) {
+            assertThrows(LayoutError::class.java) { FrameworkTrial.verifyConnectivity(bad) }
+        }
+        for ((code, label) in listOf(44 to "namespace API", 45 to "com_android_tethering",
+            46 to "libframework-connectivity-tiramisu-jni.so", 47 to "JNI_OnLoad")) {
+            val error = assertThrows(LayoutError::class.java) {
+                FrameworkTrial.verifyConnectivity(TrialResult(code, "", "/data/user/PRIVATE/file"))
+            }
+            assertTrue(label in error.message.orEmpty())
+            assertFalse("PRIVATE" in error.message.orEmpty())
+        }
+        assertThrows(LayoutError::class.java) { FrameworkTrial.verify(nonce, TrialResult(0, ok), mutableListOf()) }
+    }
+
+    @Test fun connectivityCannotWidenTheStandaloneOrDefaultSearchPath() {
+        assertFalse("tethering" in ArtTrial.linkerConfig())
+        assertFalse("tethering" in ArtTrial.linkerConfig(true))
+        assertThrows(IllegalArgumentException::class.java) { ArtTrial.linkerConfig(connectivityImports = setOf("libc.so")) }
+        assertThrows(IllegalArgumentException::class.java) {
+            ArtTrial.linkerConfig(true, listOf(ConnectivityJni.DIR), setOf("libc.so"))
+        }
+        for (bad in listOf("liba.so:libb.so", "liba.so\nnamespace.other.visible = true", "/host/libc.so")) {
+            assertThrows(IllegalArgumentException::class.java) { ArtTrial.linkerConfig(true, emptyList(), setOf(bad)) }
+        }
     }
 
     @Test fun privatePropertyReaderCanWalkAllSiblingAndParentLinks() {
@@ -201,7 +238,7 @@ class FrameworkTrialTest {
 
     @Test fun neverSubstitutesAnOlderLibraryOrFollowsAnImageSymlink() {
         withFramework("codec-symlink.erofs") { framework, root, lines, _ ->
-            val failure = assertThrows(LayoutError::class.java) { framework.nativeFiles() }
+            val failure = assertThrows(LayoutError::class.java) { framework.prepare() }
             assertEquals("Incomplete app_process64 library set", failure.message)
             assertTrue(request in lines)
             assertTrue("libcodec2_vndk.so needs $pool" in lines)
@@ -214,13 +251,13 @@ class FrameworkTrialTest {
 
     @Test fun reuseLinkedGraphicsLibraryAndRejectSymlinksOrWrongAbiEvenWithExtensionCopy() {
         withFramework("graphics-linked.erofs") { framework, root, lines, _ ->
-            framework.nativeFiles()
+            framework.prepare()
             assertTrue(lines.any { "libandroid.so" in it && "already linked" in it })
             assertTrue(File(root, "/system/lib64/libgraphics_fixture.so").isFile)
         }
         for ((variant, cause) in listOf("symlink" to "Missing regular guest file", "wrong-abi" to "Expected an ARM64")) {
             withFramework("graphics-$variant.erofs") { framework, root, lines, _ ->
-                val error = assertThrows(LayoutError::class.java) { framework.nativeFiles() }
+                val error = assertThrows(LayoutError::class.java) { framework.prepare() }
                 assertTrue(cause in error.message.orEmpty() && "libandroid.so" in error.message.orEmpty())
                 assertFalse(File(root, "/system_ext/lib64/libandroid.so").exists())
                 assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
@@ -233,7 +270,8 @@ class FrameworkTrialTest {
         for (format in listOf("erofs", "ext4")) {
             withFramework("modules.$format") { framework, root, lines, _ ->
                 assertFalse(File(root, "/system/lib64/libandroid.so").exists())
-                framework.nativeFiles()
+                assertEquals(jars, framework.prepare())
+                assertFalse("tethering" in File(root, "$APP_CONFIG/ld.config.txt").readText())
                 assertTrue("libandroid_runtime.so needs android.hardware.camera.device@3.2.so" in lines)
                 assertEquals(listOf("libgui.so · DT_NEEDED #7 · 31 bytes · android.hidl.token@1.0-utils.so",
                     request), lines.filter { "DT_NEEDED #" in it })
@@ -241,7 +279,6 @@ class FrameworkTrialTest {
                 assertFalse(File(root, "/system/lib64/libstagefright_bufferpool@2.0.so").exists())
                 assertTrue(lines.any { it.startsWith("app_process64 · ") && it.endsWith("6 versioned") })
                 assertTrue(lines.any { "libandroid.so" in it && "2 additional libraries" in it })
-                assertEquals(jars, framework.bootJars())
                 for (name in jars + listOf(APP_PROCESS, "/system_ext/lib64/libfixture_ext.so",
                     "/system/lib64/libandroid.so", "/system/lib64/libgraphics_fixture.so",
                     "/system/lib64/android.hardware.camera.device@3.2.so",
@@ -261,6 +298,51 @@ class FrameworkTrialTest {
         }
     }
 
+    @Test fun activeConnectivityJarsUseOnlyTheirOwnLibrariesAndExactGuestImports() {
+        val dir = "/apex/com.android.tethering/lib64"
+        val ns = "namespace.com_android_tethering"
+        val first = "/apex/com.android.tethering/javalib/framework-connectivity.jar"
+        for (format in listOf("erofs", "ext4")) {
+            withFramework("network.$format") { framework, root, lines, _ ->
+                assertEquals(jars + listOf(first, ConnectivityJni.T_JAR), framework.prepare())
+                val config = File(root, "$APP_CONFIG/ld.config.txt").readLines()
+                assertTrue("additional.namespaces = com_android_art,com_android_tethering" in config)
+                assertTrue("$ns.visible = true" in config && "$ns.isolated = true" in config)
+                assertTrue("$ns.search.paths = $dir" in config && "$ns.links = default" in config)
+                assertTrue("$ns.link.default.shared_libs = libandroid.so:libc.so:libnativehelper.so:libplatform_net.so" in config)
+                assertFalse(config.any { "allow_all" in it || (it.startsWith("namespace.default.") && "tethering" in it) })
+                assertEquals(setOf("libframework-connectivity-jni.so", "libframework-connectivity-tiramisu-jni.so",
+                    "libprivate_net.so"), File(root, dir).list()!!.toSet())
+                for (file in File(root, dir).listFiles()!!.toList() + File(root, "/system/lib64/libplatform_net.so")) {
+                    assertTrue(file.isFile)
+                    assertFalse(Files.getPosixFilePermissions(file.toPath()).any { it.name.endsWith("WRITE") })
+                }
+                assertTrue(lines.any { "3 APEX libraries" in it && "4 guest imports" in it })
+                assertFalse(lines.any { "JNI_OnLoad resolved" in it })
+            }
+        }
+        withFramework("network-system.erofs") { framework, root, _, _ ->
+            val active = framework.prepare()
+            assertTrue(ConnectivityJni.T_JAR in active && first !in active)
+            assertTrue(File(root, "$dir/${ConnectivityJni.T_LIB}").isFile)
+            assertFalse(File(root, "$dir/libframework-connectivity-jni.so").exists())
+        }
+    }
+
+    @Test fun refuseWrongAbiLinksAndUnresolvedConnectivityDependenciesBeforeWritingConfig() {
+        for ((variant, reason) in listOf("symlink" to "Missing regular guest file", "wrong-abi" to "Expected an ARM64",
+            "missing" to "Incomplete app_process64 library set")) {
+            withFramework("network-$variant.erofs") { framework, root, lines, _ ->
+                val error = assertThrows(LayoutError::class.java) { framework.prepare() }
+                assertTrue(error.message, reason in error.message.orEmpty())
+                if (variant == "missing") assertTrue("libprivate_net.so needs libplatform_net.so" in lines)
+                else assertTrue(ConnectivityJni.T_LIB in error.message.orEmpty())
+                assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
+                assertFalse(File(root, "/system/lib64/${ConnectivityJni.T_LIB}").exists())
+            }
+        }
+    }
+
     @Test fun frameworkStagesOnlyArgvZeroAndOtherPlatformTypesAsReadOnlyFiles() {
         for (format in listOf("erofs", "ext4")) {
             withFramework("modules.$format") { framework, root, lines, stager ->
@@ -268,7 +350,7 @@ class FrameworkTrialTest {
                 val cmdline = File(config, "cmdline")
                 val types = File(config, "other-services")
                 assertFalse(cmdline.exists() || types.exists())
-                framework.nativeFiles()
+                framework.prepare()
                 assertEquals(listOf("default mapping"), stager.prepareFrameworkLookups())
                 assertEquals(APP_PROCESS + "\u0000", cmdline.readText())
                 assertEquals("u:object_r:default_android_service:s0\n", types.readText())

@@ -414,7 +414,43 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             catch (e: LayoutError) { throw LayoutError("$key · ${e.message}") }
         }
 
-        fun nativeFiles() {
+        // Read private dependencies while the verified APEX is open. Follow
+        // only exact ELF edges, never enumerate or copy a whole lib64 tree.
+        private fun connectivity(image: ImageTree, prefix: String, paths: List<String>, local: MutableSet<String>,
+                                 enqueue: (String, String) -> Unit): Set<String>? {
+            val roots = ConnectivityJni.roots.filterKeys { it in paths }.values
+            if (roots.isEmpty()) return null
+            val shared = linkedSetOf<String>()
+            val queue = ArrayDeque<String>()
+            fun add(name: String) {
+                if (local.add(name)) queue.addLast(name)
+                layout(local.size <= 64, "Too many private connectivity libraries")
+            }
+            roots.forEach { add(it) }
+            val platform = ManagerLinker.bionicNames + setOf("libart.so", "libnativehelper.so", "libandroid.so")
+            while (queue.isNotEmpty()) {
+                val name = queue.removeFirst()
+                val path = "${ConnectivityJni.DIR}/$name"
+                copy(image, prefix + "lib64/$name", path)
+                val elf = try { TrialElf.read(output(path)) }
+                catch (e: LayoutError) { throw LayoutError("$name · ${e.message}") }
+                layout(elf.interpreter == null, "Expected a shared $name")
+                if (name in roots) report += "Connectivity JNI · $path · ARM64 ELF"
+                for (dep in elf.needed) {
+                    if (dep in local || dep in shared) continue
+                    if (dep !in platform && image.find(prefix + "lib64/$dep") != null) {
+                        add(dep) // copy() rejects symlinks and other non-regular nodes
+                    } else {
+                        shared += dep
+                        enqueue(name, dep)
+                    }
+                }
+            }
+            report += "Connectivity JNI · ${local.size} APEX libraries · ${shared.size} guest imports"
+            return shared
+        }
+
+        fun prepare(): List<String> {
             copy(tree, base + "bin/app_process64", APP_PROCESS)
             val binary = TrialElf.read(output(APP_PROCESS))
             report += "app_process64 · ARM64 · PT_INTERP ${ManagerLinker.describe(binary.interpreter)}"
@@ -422,12 +458,16 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 "app_process64 · unsupported entry or linker")
             val extra = linkedSetOf("/system_ext/lib64")
             val libraries = linkedSetOf<String>()
+            val privateLibraries = linkedSetOf<String>()
             val pending = ArrayDeque<Pair<String, String>>()
             val missing = linkedMapOf<String, String>()
             val android = "libandroid.so"
+            fun checkCount() {
+                layout(libraries.size + privateLibraries.size <= 512, "Too many app_process64 dependencies")
+            }
             fun enqueue(parent: String, name: String) {
                 if (libraries.add(name)) pending.addLast(parent to name)
-                layout(libraries.size <= 512, "Too many app_process64 dependencies")
+                checkCount()
             }
             fun visit(parent: String, elf: TrialElf) {
                 for (name in elf.needed) enqueue(parent, name)
@@ -461,7 +501,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             }
             visit("app_process64", binary)
             val providers = listOf(STATS_APEX, "com.android.media", "com.android.neuralnetworks",
-                "com.android.permission", "com.android.tethering", "com.android.btservices").filter { it in sources }
+                "com.android.permission", "com.android.btservices").filter { it in sources }
             fun drain() {
                 var passes = 0
                 while (pending.isNotEmpty()) {
@@ -520,10 +560,21 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 else -> "$added additional libraries"
             }
             report += "HWUI · /system/lib64/$android · ARM64 ELF · $origin"
-            writeBytes("/$APP_CONFIG/ld.config.txt", ArtTrial.linkerConfig(true, extra.toList()).toByteArray())
+            var imports: Set<String>? = null
+            val jars = bootJars { image, prefix, paths ->
+                imports = connectivity(image, prefix, paths, privateLibraries, ::enqueue)
+                checkCount()
+            }
+            // Opening another provider during an APEX read would reuse its
+            // scratch file. Resolve queued platform edges only after it closes.
+            drain()
+            val config = ArtTrial.linkerConfig(true, extra.toList(), imports)
+            writeBytes("/$APP_CONFIG/ld.config.txt", config.toByteArray())
+            if (imports != null) report += "Framework linker · ${ConnectivityJni.NAMESPACE} · isolated and visible in config"
+            return jars
         }
 
-        fun bootJars(): List<String> {
+        private fun bootJars(tethering: (ImageTree, String, List<String>) -> Unit): List<String> {
             val props = listOf("build.prop", "etc/build.prop").flatMap { path ->
                 val file = tree.find(base + path)
                 if (file?.regular == true) tree.prefix(file, 262144)?.toString(Charsets.UTF_8)?.lines().orEmpty()
@@ -565,8 +616,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                     fragment(key, image, prefix)
                     val names = parts[key].orEmpty()
                     layout(names.all { FrameworkTrial.moduleOf(it) == key }, "$key · foreign JAR path")
-                    for (path in names + parts.getValue("system").filter { FrameworkTrial.moduleOf(it) == key })
+                    val paths = names + parts.getValue("system").filter { FrameworkTrial.moduleOf(it) == key }
+                    for (path in paths)
                         jar(image, prefix + path.removePrefix("/apex/$key/"), path)
+                    if (key == ConnectivityJni.APEX && bad.isEmpty())
+                        tethering(image, prefix, paths)
                 }
             }
             val ordered = FrameworkTrial.ordered(parts)

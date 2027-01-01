@@ -143,6 +143,22 @@ fragment(base/"art",["/apex/com.android.art/javalib/"+j+".jar"
 fragment(apex/"com.android.i18n",["/apex/com.android.i18n/javalib/core-icu4j.jar"])
 fragment(apex/"com.android.conscrypt",["/apex/com.android.conscrypt/javalib/conscrypt.jar"])
 fragment(base/"modules/system",["/system/framework/framework.jar","/system_ext/framework/fixture.jar"])
+# Only the selected boot JARs should bring in JNI. Include a cycle, an
+# unused service, a Bionic decoy and a previously unseen guest dependency.
+connect=base/"tethering"
+(connect/"lib64").mkdir(parents=True)
+for name in ("framework-connectivity","framework-connectivity-t"):
+    jar(connect,name)
+jarpath="/apex/com.android.tethering/javalib/"
+fragment(connect,[jarpath+"framework-connectivity.jar",jarpath+"framework-connectivity-t.jar"])
+fragment(base/"t-system",["/system/framework/framework.jar","/system_ext/framework/fixture.jar",
+                          jarpath+"framework-connectivity-t.jar"])
+record("tethering/lib64/libframework-connectivity-jni.so",["libandroid.so","libc.so"])
+record("tethering/lib64/libframework-connectivity-tiramisu-jni.so",["libprivate_net.so","libnativehelper.so"])
+record("tethering/lib64/libprivate_net.so",["libframework-connectivity-tiramisu-jni.so","libplatform_net.so","libc.so"])
+record("tethering/lib64/libservice-connectivity.so")
+record("tethering/lib64/libc.so",["libmust_not_load.so"])
+record("libplatform_net.so",["libm.so"])
 for name in ("system/framework/framework.jar","system_ext/framework/fixture.jar"):
     dest=base/"modules"/name
     dest.parent.mkdir(parents=True,exist_ok=True)
@@ -224,6 +240,28 @@ unlink "$lib"
 cp "$graphics/system_ext/lib64/libandroid.so" "$lib"
 printf '\076\000' | dd of="$lib" bs=1 seek=18 conv=notrunc status=none
 mkfs.erofs -zlz4 "$dir/graphics-wrong-abi.erofs" "$graphics"
+
+network="$dir/network"
+cp -a "$dir/modules" "$network"
+module="$network/system/apex/com.android.tethering"
+cp -a "$dir/tethering" "$module"
+cp "$dir/libplatform_net.so" "$network/system/lib64/"
+mkfs.erofs -zlz4 "$dir/network.erofs" "$network"
+mke2fs -q -t ext4 -b 4096 -d "$network" -F "$dir/network.ext4" 16384
+# A system fragment can also supply the JAR. Ignore an inactive sibling.
+rm "$module/etc/classpaths/bootclasspath.pb"
+cp "$dir/t-system/etc/classpaths/bootclasspath.pb" "$network/system/etc/classpaths/"
+mkfs.erofs -zlz4 "$dir/network-system.erofs" "$network"
+rm "$network/system/lib64/libplatform_net.so"
+mkfs.erofs -zlz4 "$dir/network-missing.erofs" "$network"
+cp "$dir/libplatform_net.so" "$network/system/lib64/"
+rootlib="$module/lib64/libframework-connectivity-tiramisu-jni.so"
+cp "$rootlib" "$network/system/lib64/"
+printf '\076\000' | dd of="$rootlib" bs=1 seek=18 conv=notrunc status=none
+mkfs.erofs -zlz4 "$dir/network-wrong-abi.erofs" "$network"
+rm "$rootlib"
+ln -s "/system/lib64/libframework-connectivity-tiramisu-jni.so" "$rootlib"
+mkfs.erofs -zlz4 "$dir/network-symlink.erofs" "$network"
 
 # Change only the service's ELF record and its boot-time runtime. Keep the
 # ordinary runtime APEX present to catch accidental fallback to its libc.

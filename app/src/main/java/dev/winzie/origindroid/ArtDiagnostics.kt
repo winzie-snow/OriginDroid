@@ -14,6 +14,7 @@ internal class ArtDiagnostics {
     private var packets = 0
     private var fdMisses = 0
     private var pathFallbacks = 0
+    private var lateLinkerErrors = 0
 
     // Android text datagrams are an 11-byte packed header, one priority byte,
     // a NUL-terminated tag and the message. Never export the tag, TID or time.
@@ -42,7 +43,12 @@ internal class ArtDiagnostics {
         val limit = when (priority) { 5 -> 16; 6 -> 32; else -> 64 }
         if (++received[priority] > limit) {
             clipped = true
-            return
+            // Early errors (including Trace) can fill the sample before a
+            // later JNI load fails. Bound both further scans and retention.
+            if (priority != 6 || received[priority] > 544 || lateLinkerErrors >= 4) return
+            val message = String(data, end + 1, minOf(count - end - 1, 1024), Charsets.UTF_8)
+            if (!linkerFailure.containsMatchIn(message)) return
+            lateLinkerErrors++
         }
         records += priority to data.copyOfRange(end + 1, count)
     }
@@ -56,19 +62,22 @@ internal class ArtDiagnostics {
         var fatalCause: String? = null
         var firstError: String? = null
         var firstAbort: String? = null
+        var firstLinker: String? = null
         var firstStderr: String? = null
         fun collect(source: String, value: String) {
             for (raw in value.lineSequence().take(128)) {
                 val line = raw.trim().take(4096)
                 if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line ||
-                    "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line) continue
+                    "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line ||
+                    "OD30_" in line) continue
                 if (frameLine.containsMatchIn(line)) {
                     // An incidental JNI_CreateJavaVM in a backtrace is not
                     // evidence of a JNI violation. Keep only ART call names.
                     if (frames.size < 5) frame.find(line)?.groupValues?.get(1)?.let { frames += it }
                     continue
                 }
-                val abort = critical.containsMatchIn(line)
+                val linker = linkerFailure.containsMatchIn(line)
+                val abort = critical.containsMatchIn(line) || linker
                 if (!abort && dumpLine.containsMatchIn(line)) continue
                 val body = line.substringAfter("] ").trimStart()
                 // Free-form thread dumps and unrelated log text stay private.
@@ -79,6 +88,7 @@ internal class ArtDiagnostics {
                 val item = "$source · $safe"
                 if (abort && source == "F" && fatalCause == null) fatalCause = item
                 if (abort && firstAbort == null) firstAbort = item
+                if (linker && firstLinker == null) firstLinker = item
                 when (source) {
                     "F" -> if (firstFatal == null) firstFatal = item
                     "E" -> if (firstError == null) firstError = item
@@ -97,7 +107,7 @@ internal class ArtDiagnostics {
             clipped -> "$packets warning/error packets · sample capped"
             else -> "$packets warning/error packets"
         }
-        val selected = listOfNotNull(fatalCause, firstAbort, firstFatal, firstError, firstStderr).toMutableSet()
+        val selected = listOfNotNull(fatalCause, firstAbort, firstLinker, firstFatal, firstError, firstStderr).toMutableSet()
         selected += details.values.filterNot { it.startsWith("W · ") }.take(6)
         selected += details.values.filter { it.startsWith("W · ") }.takeLast(2)
         return buildList {
@@ -113,7 +123,8 @@ internal class ArtDiagnostics {
     private companion object {
         val fdMissing = Regex("""readlink\("/proc/self/fd/(\d{1,7})"\) failed: No such file or directory \[fd=\1\]""")
         val pathFallback = Regex("""warning: unable to get realpath for the library "/(?:apex|system|system_ext)/[A-Za-z0-9_+.@/-]+"\. Will use given path\.""")
-        val critical = Regex("""(?i)abort message|check failed|assertion .{0,128}failed|JNI DETECTED ERROR|LoadNativeLibrary failed|UnsatisfiedLinkError|NoClassDefFoundError|ExceptionInInitializerError|cannot locate symbol|failed to find required symbol|dlopen failed|fatal error|FATAL EXCEPTION""")
+        val linkerFailure = Regex("""(?i)error finding ns |dlopen failed|cannot locate symbol|LoadNativeLibrary failed|not accessible for the namespace""")
+        val critical = Regex("""(?i)abort message|check failed|assertion .{0,128}failed|JNI DETECTED ERROR|UnsatisfiedLinkError|NoClassDefFoundError|ExceptionInInitializerError|failed to find required symbol|fatal error|FATAL EXCEPTION""")
         val failureText = Regex("""(?i)Waited for servicemanager\.ready|Unknown class service_manager|no match for |avc: |SELinux: |failed|failure|exception|cannot |can't |could not |unable to |denied|not found|missing |invalid |unexpected |unknown option|unrecognized |not permitted|no such file|out of memory|no space|not accessible|not supported|not initialized|not available|error:|sigabrt|fatal signal|pending throwable|caused by:|aborting due to|JNI_ERR|in call to |no such method|no such field|no implementation found""")
         val sourceLocation = Regex("""\b[\w.-]{1,96}\.(?:cc|cpp|c|h|java):\d{1,7}\]""")
         val frameLine = Regex("""(?i)(?:native:\s*)?#\d{1,3}\s+(?:pc\b|0x)|\bnative:\s+(?:/|0x)""")

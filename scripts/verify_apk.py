@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test29")
-    assert declares("OriginDroid Test 0.29") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test30")
+    assert declares("OriginDroid Test 0.30") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -47,6 +47,10 @@ with ZipFile(sys.argv[1]) as apk:
     assert all(s in binder for s in (b"check-graphics", b"libdl.so", b"dlopen", b"dlsym", b"libandroid.so",
                                      b"AHardwareBuffer_fromHardwareBuffer", b"AHardwareBuffer_toHardwareBuffer",
                                      b"ANativeWindow_fromSurface", b"OD28_GRAPHICS"))
+    assert all(s in binder for s in (b"check-connectivity", b"libdl_android.so", b"android_get_exported_namespace",
+                                     b"com_android_tethering", b"android_dlopen_ext", b"dladdr", b"JNI_OnLoad",
+                                     b"/apex/com.android.tethering/lib64/libframework-connectivity-tiramisu-jni.so",
+                                     b"OD30_CONNECTIVITY"))
     assert 128 <= len(binder) <= 1048576 and binder[:6] == b"\x7fELF\x02\x01"
     assert binder[16:20] == b"\x03\x00\xb7\x00" and int.from_bytes(binder[24:32], 'little') > 0
     assert all(s in binder for s in (b"/system/bin/linker64", b"libc.so", b"OD20_REPLY",
@@ -59,12 +63,17 @@ with ZipFile(sys.argv[1]) as apk:
                                     b"OD24_OK", b"checkService", b"pingBinder", b"com.android.internal.os.ZygoteInit"))
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
     assert not any(b"LOriginProbe;" in part or b"LOriginFramework;" in part for part in dex)
-    assert not any(n.split("/")[-1] in ("app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so")
+    assert not any(n.split("/")[-1] in ("app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so",
+                                       "libframework-connectivity-tiramisu-jni.so", "libframework-connectivity-jni.so",
+                                       "framework-connectivity.jar", "framework-connectivity-t.jar")
                    for n in entries)
     for marker in (b"Run ARM64 test", b"Run ART test", b"/apex/com.android.art/bin/dalvikvm64",
                    b"Run Binder test", b"/system/bin/servicemanager", b"/system/bin/origin-binder",
                    b"Run framework test", b"/system/bin/app_process64", b"Framework test passed",
                    b"check-graphics", b"OD28_GRAPHICS", b"OD24_MAPPINGS", b"OD24_TRACE",
+                   b"check-connectivity", b"OD30_CONNECTIVITY", b"Connectivity lookup", b"com_android_tethering",
+                   b"/apex/com.android.tethering/lib64", b"libframework-connectivity-tiramisu-jni.so",
+                   b"libframework-connectivity-jni.so", b"framework-connectivity-t.jar",
                    b"DT_NEEDED #", b"dependencies", b"versioned", b"@major.minor[.patch]", b"Checked ARM64 ELF",
                    b"etc/classpaths/bootclasspath.pb", b"framework-linkerconfig",
                    b"/system/bin/service", b"etc/init/servicemanager.rc", b"Guest service list",
