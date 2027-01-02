@@ -19,3 +19,17 @@ reports/
 .externalNativeBuild/
 *.iml
 screenshots/
+
+/third_party/wayondroid/
+*.p12
+*.pk8
+*.key
+*.pem
+*.vdi
+*.raw
+*.vmdk
+*.qcow2
+/phone-output/
+/third_party/zstd/
+/third_party/erofs/
+/third_party/lz4/

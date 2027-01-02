@@ -1,92 +1,126 @@
-name: Debug APK
+name: OriginDroid ARM64
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   build:
-    # A push to an in-repo PR already produces the phone APK.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 2 }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
-      - name: Test firmware preview and assemble the ARM64 app
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
-      - name: Check debug signature and packaged JNI library
+      - name: Fetch locked engine sources and check license files
+        run: bash scripts/prepare-engine.sh
+      - name: Check the software display and touch protocol with synthetic data
+        run: python3 scripts/smoke.py
+      - name: Prepare matching GPL sources
+        run: bash scripts/bundle-source.sh
+      - name: Prepare disposable filesystem fixtures without mounting images
         run: |
+          set -eu
+          fixtures="$RUNNER_TEMP/filesystem-tests"
+          mkdir -p "$fixtures"
+          if ! command -v mkfs.erofs >/dev/null; then
+            (cd "$fixtures" && apt-get download erofs-utils && dpkg-deb -x erofs-utils*.deb tools)
+            export PATH="$fixtures/tools/usr/bin:$fixtures/tools/usr/sbin:$PATH"
+          fi
+          bash scripts/test-filesystems.sh "$fixtures"
+          echo "ORIGIN_FS_FIXTURES=$fixtures" >> "$GITHUB_ENV"
+      - name: Check Vivo response headers when the repair URL changes
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/native-runtime'
+        run: |
+          set -eu
+          src=app/src/repair/java/dev/winzie/origindroid/VivoRepair.kt
+          if ! git log -1 --pretty=format: --name-only --no-renames HEAD | grep -Fxq "$src"; then exit 0; fi
+          # Informational only. Never follow redirects or request a firmware body.
+          curl --head --silent --show-error --max-time 15 --range 7341375318-7369010195 \
+            'https://sysuptxdl.vivo.com.cn/upgrade/oem/files/2025112122094088357ac0f321957cc8cb51ef5806ff68.zip' \
+            | grep -iE '^(HTTP/|accept-ranges:|content-range:|content-length:)' || true
+      - name: Test and build the ARM64 app from the supplied source archive
+        run: |
+          set -eu
+          unzip -q OriginDroid-source.zip -d "$RUNNER_TEMP/check-source"
+          cd "$RUNNER_TEMP/check-source/OriginDroid"
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:testRepairUnitTest --tests '*RepairTest' :app:assembleRepair --console=plain --max-workers=2
+      - name: Verify APK and selected engine components
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/check-source/OriginDroid"
           apk=app/build/outputs/apk/debug/app-debug.apk
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$tools/apksigner" verify --verbose "$apk"
-          unzip -t "$apk" lib/arm64-v8a/libprobe.so
-          cp "$apk" OriginDroid-debug.apk
-          sha256sum OriginDroid-debug.apk | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OriginDroid-debug
-          path: OriginDroid-debug.apk
-          if-no-files-found: error
-
-  smoke:
-    name: Android 15 UI smoke test
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 17 }
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
-      - name: Build a separate x86_64 emulator APK
-        run: ./gradlew -PprobeEmulator=true :app:assembleDebug --console=plain
-      - name: Launch a clean API 35 emulator and check the preview
-        timeout-minutes: 10
+          "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion|targetSdkVersion|native-code:|application-label:)'
+          "$tools/aapt" dump permissions "$apk" | tee permissions.txt
+          if grep -Eq 'android.permission.(INTERNET|READ_LOGS|MANAGE_EXTERNAL_STORAGE|WRITE_SECURE_SETTINGS)' permissions.txt; then
+            exit 1
+          fi
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
+          if grep -E 'extractNativeLibs.*0x0$' manifest.txt; then
+            echo "The engine needs extracted native helpers"
+            exit 1
+          fi
+          python3 scripts/verify_apk.py "$apk"
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          for xml in sorted(Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")):
+              root = ET.parse(xml).getroot()
+              print(root.get("name"), root.get("tests"), "tests,", root.get("skipped"), "skipped")
+          PYTEST
+          cp "$apk" "$GITHUB_WORKSPACE/OriginDroid-native.apk"
+          cd "$GITHUB_WORKSPACE"
+          sha256sum OriginDroid-native.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify that only the isolated repair build can download
         run: |
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          export ANDROID_USER_HOME="$HOME/.android"
-          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          # The emulator only needs the completed test APK. Release the CI-only NDK and Gradle daemon.
-          ./gradlew --stop
-          sdkmanager --uninstall "ndk;28.2.13676358" >/dev/null
-          sdkmanager "system-images;android-35;google_apis;x86_64" "emulator" >/dev/null
-          echo no | avdmanager create avd -f -n preview -k "system-images;android-35;google_apis;x86_64" -d pixel_6 -p "$ANDROID_AVD_HOME/preview.avd"
-          # Newer emulators and older avdmanager versions can resolve different config directories.
-          test -s "$ANDROID_AVD_HOME/preview.avd/config.ini"
-          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/preview.avd" > "$ANDROID_AVD_HOME/preview.ini"
-          # Keep test data small enough for the two-core GitHub runner.
-          sed -i '/^disk\.dataPartition\.size[[:space:]]*=/d' "$ANDROID_AVD_HOME/preview.avd/config.ini"
-          printf '\ndisk.dataPartition.size=2048M\n' >> "$ANDROID_AVD_HOME/preview.avd/config.ini"
-          df -h "$ANDROID_AVD_HOME"
-          emulator -list-avds | grep -Fx preview
-          sudo chgrp "$(id -gn)" /dev/kvm
-          sudo chmod g+rw /dev/kvm
-          adb start-server
-          emulator -avd preview -partition-size 2048 -cores 2 -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          for i in {1..120}; do
-            if ! kill -0 "$pid"; then tail -60 "$RUNNER_TEMP/emulator.log"; exit 1; fi
-            if adb -e shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
-            sleep 2
-          done
-          adb -e shell getprop sys.boot_completed | grep -q 1
-          adb -e shell wm dismiss-keyguard
-          adb -e shell settings put global window_animation_scale 0
-          adb -e shell settings put global transition_animation_scale 0
-          adb -e shell settings put global animator_duration_scale 0
-          adb -e shell input keyevent 82
-          python3 scripts/smoke.py || { adb -e logcat -d -b crash -t 60; exit 1; }
+          set -eu
+          cd "$RUNNER_TEMP/check-source/OriginDroid"
+          apk=app/build/outputs/apk/repair/app-repair.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" | grep -E '^(package:|application-label:|launchable-activity:|native-code:)'
+          "$tools/aapt" dump permissions "$apk" | tee permissions-repair.txt
+          grep -F "android.permission.INTERNET" permissions-repair.txt
+          if grep -Eq 'android.permission.(READ_LOGS|MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|WRITE_SECURE_SETTINGS)' permissions-repair.txt; then exit 1; fi
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > repair-manifest.txt
+          grep -F 'dev.winzie.origindroid.RepairActivity' repair-manifest.txt
+          if grep -Eq 'MainActivity|androidx.core.content.FileProvider' repair-manifest.txt; then exit 1; fi
+          python3 scripts/verify_repair.py "$apk"
+          python3 - <<'PYTEST'
+          from xml.etree import ElementTree as ET
+          root = ET.parse("app/build/test-results/testRepairUnitTest/TEST-dev.winzie.origindroid.RepairTest.xml").getroot()
+          assert int(root.get("tests")) >= 5 and root.get("skipped") == "0"
+          print(root.get("name"), root.get("tests"), "tests,", root.get("skipped"), "skipped")
+          PYTEST
+          cp "$apk" "$GITHUB_WORKSPACE/OriginDroid-repair.apk"
+          cd "$GITHUB_WORKSPACE"
+          sha256sum OriginDroid-repair.apk | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: failure()
         with:
-          name: Android-15-screens
-          path: screenshots/*.png
-          if-no-files-found: warn
+          name: test-results
+          path: ${{ runner.temp }}/check-source/OriginDroid/app/build/reports/tests/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: OriginDroid-native
+          path: |
+            OriginDroid-native.apk
+            OriginDroid-source.zip
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: OriginDroid-repair
+          path: |
+            OriginDroid-repair.apk
+            OriginDroid-source.zip
+          if-no-files-found: error
+          compression-level: 0

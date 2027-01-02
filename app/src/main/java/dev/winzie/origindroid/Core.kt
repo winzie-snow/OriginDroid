@@ -2,6 +2,7 @@ package dev.winzie.origindroid
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import org.json.JSONObject
 import java.io.File
@@ -12,22 +13,9 @@ object Probe {
     external fun run(): String
 }
 
-/** Integration point for a future native runtime. */
-interface ContainerRuntime {
-    val blocker: String?
-    fun start(containerDir: File): Result<Unit>
-    fun stop(containerDir: File)
-}
-
-object NoRuntime : ContainerRuntime {
-    override val blocker = "Only metadata is saved. Starting OriginOS needs a guest runtime."
-    override fun start(containerDir: File) = Result.failure<Unit>(UnsupportedOperationException(blocker))
-    override fun stop(containerDir: File) = Unit
-}
-
 data class Firmware(val name: String, val size: Long, val preview: Inspection)
 
-fun inspect(context: Context, uri: Uri): Firmware {
+fun inspect(context: Context, uri: Uri, progress: ((String) -> Unit)? = null): Firmware {
     val resolver = context.contentResolver
     var name = "Firmware"
     var size = -1L
@@ -39,8 +27,20 @@ fun inspect(context: Context, uri: Uri): Firmware {
             if (column >= 0 && !cursor.isNull(column)) size = cursor.getLong(column)
         }
     }
-    val stream = requireNotNull(resolver.openInputStream(uri)) { "File unavailable" }
-    return Firmware(name, size, inspectStream(stream))
+    // Only use positional reads when the provider supplies the whole document.
+    val descriptor = try { resolver.openFileDescriptor(uri, "r") } catch (_: java.io.IOException) { null }
+    if (descriptor != null) {
+        ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
+            val indexed = try {
+                inspectSeekable(stream.channel, progress) ?: imagePreview(stream.channel)
+            } catch (cancel: java.util.concurrent.CancellationException) {
+                throw cancel
+            } catch (_: Exception) { null }
+            val preview = indexed ?: inspectStream(stream)
+            return Firmware(name, size, preview)
+        }
+    }
+    return Firmware(name, size, inspectStream(requireNotNull(resolver.openInputStream(uri))))
 }
 
 data class Container(val id: String, val name: String, val format: String)

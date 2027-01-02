@@ -1,0 +1,136 @@
+--- a/tawcroot/build.sh
++++ b/tawcroot/build.sh
+@@ -186,0 +187 @@
++    "$TAWCROOT_DIR/src/origin_trace.c"
+--- a/tawcroot/src/binder.c
++++ b/tawcroot/src/binder.c
+@@ -32,0 +33 @@
++#include "origin_trace.h"
+@@ -231 +232,4 @@
+-			if (*nfds < max) fds[(*nfds)++] = in[i];
++			if (*nfds < max) {
++				fds[(*nfds)++] = in[i];
++				origin_trace_received(in[i], sock);
++			}
+--- a/tawcroot/src/filter.c
++++ b/tawcroot/src/filter.c
+@@ -138,0 +139,6 @@
++	/* OriginDroid 2026-12-29: an explicit lazy close/fcntl trap must
++	 * include low fds too. Keep the base filter and its floor intact. */
++	if (flags & SECCOMP_FILTER_FLAG_TSYNC)
++		for (size_t j = 0; j < n_traps; ++j)
++			if (trap_nrs[j] == TAWC_SYS_close || trap_nrs[j] == TAWC_SYS_fcntl)
++				floor = 0;
+--- a/tawcroot/src/loader_exec.c
++++ b/tawcroot/src/loader_exec.c
+@@ -25,0 +26 @@
++#include "origin_trace.h"
+@@ -471,0 +473 @@
++	origin_trace_start(eff_argc, eff_argv);
+--- a/tawcroot/src/rescue.c
++++ b/tawcroot/src/rescue.c
+@@ -36,0 +37 @@
++#include "origin_trace.h"
+@@ -346 +347 @@
+-long tawcroot_dispatch_call(const tawcroot_syscall_args *args, ucontext_t *uc)
++static long origin_dispatch_inner(const tawcroot_syscall_args *args, ucontext_t *uc)
+@@ -369,0 +371,7 @@
++
++long tawcroot_dispatch_call(const tawcroot_syscall_args *args, ucontext_t *uc)
++{
++	long rv = origin_dispatch_inner(args, uc);
++	origin_trace_result(args, rv);
++	return rv;
++}
+--- a/tawcroot/src/syscalls_fd.c
++++ b/tawcroot/src/syscalls_fd.c
+@@ -34,0 +35 @@
++#include "origin_trace.h"
+@@ -39,0 +41 @@
++#include "origin_fd.h"
+@@ -501,0 +504,5 @@
++		if (compacted > 0 && origin_own_fd_dir(proc_link, ln)) {
++			compacted = origin_live_entries(buf, compacted);
++			if (compacted > 0)
++				origin_fd_note("scan", fd, 0, tawc_fcntl(fd, F_GETFD, 0), compacted);
++		}
+@@ -761,0 +769 @@
++	origin_trace_register();
+--- a/tawcroot/src/syscalls_fs.c
++++ b/tawcroot/src/syscalls_fs.c
+@@ -63,0 +64,3 @@
++#include "origin_registry.h"
++#include "origin_fd.h"
++#include "origin_trace.h"
+@@ -278,0 +282,2 @@
++	long marker = origin_trace_marker_open(path, flags);
++	if (marker < 0) return marker;
+@@ -402,0 +408,3 @@
++	if (origin_service_trial && t.fd == tawcroot_rootfs_fd && !t.ro &&
++	    tawc_streq(p, "sys/fs/selinux/access"))
++		return origin_registry_access(flags);
+@@ -509,0 +518 @@
++	if (fd >= 0) origin_trace_route(args, (int)fd, t.fd, p);
+@@ -656,0 +666,2 @@
++			if (rv < 0 && flags == AT_EMPTY_PATH)
++				rv = origin_stat_error(dirfd, out, rv, 1);
+@@ -2075,0 +2087 @@
++	if (rv < 0) rv = origin_stat_error(fd, out, rv, 0);
+@@ -2939,0 +2952,2 @@
++int origin_service_trial;
++
+@@ -2967,0 +2982,7 @@
++	/* The standalone service test has a private directory for its
++	 * read-only status page and class files. Describe just that
++	 * guest filesystem to libselinux. Preserve errors and all flags.
++	 * Never apply to a bind mount or change the host filesystem. */
++	if (origin_service_trial && t.fd == tawcroot_rootfs_fd && !t.ro &&
++	    t.path && tawc_streq(t.path, "sys/fs/selinux"))
++		local.f_type = 0xf97cff8cL; /* SELINUX_MAGIC */
+--- a/tawcroot/src/main.c
++++ b/tawcroot/src/main.c
+@@ -472,0 +473 @@
++	extern int origin_service_trial;
+@@ -488,0 +490,3 @@
++		} else if (tawc_streq(argv[i], "--service-trial")) {
++			origin_service_trial = 1;
++			i++;
+@@ -519,0 +524,3 @@
++	if (origin_service_trial && (!host_user || init || cmd_start + 1 != argc ||
++	    !tawc_streq(argv[cmd_start], "/system/bin/servicemanager")))
++		usage(2);
+@@ -547,0 +555,19 @@
++		if (origin_service_trial) {
++			/* Only the fixed manager command after its image rc is checked.
++			 * The private userspace identity is Android's AID_SYSTEM.
++			 * Never call setuid, setgid or grant capabilities to the app. */
++			if (!id.euid || id.euid != TAWC_RAW(TAWC_SYS_geteuid, 0, 0, 0, 0, 0, 0))
++				tawc_exit_group(97);
++			id.ruid = id.euid = id.suid = id.fsuid = 1000;
++			id.rgid = id.egid = id.sgid = id.fsgid = 1000;
++			/* getpidcon(getpid()) and getcon() need the same app label.
++			 * Only the temporary proc directory, never the phone's proc. */
++			long pid = tawc_getpid();
++			long dir = tawc_openat(tawcroot_rootfs_fd, "proc",
++					       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
++			char self[24];
++			if (dir < 0 || pid <= 1 || tawc_long_to_str(self, sizeof self, pid) <= 0 ||
++			    TAWC_RAW(TAWC_SYS_symlinkat, (long)"thread-self", dir, (long)self, 0, 0, 0))
++				tawc_exit_group(98);
++			tawc_close((int)dir);
++		}
+@@ -550,0 +577,7 @@
++		if (origin_service_trial) {
++			if (tawcroot_identity_euid() != 1000 || tawc_getuid() == 0)
++				tawc_exit_group(97);
++			tawc_io_str("OD22_MANAGER ");
++			tawc_io_dec(tawc_getpid());
++			tawc_io_str("\n");
++		}
+--- a/tawcroot/src/proc_shadow.c
++++ b/tawcroot/src/proc_shadow.c
+@@ -365,0 +366,4 @@
++		/* The service-only trial supplies its own enforcing status and
++		 * enforce files in its private root. Use normal guest resolution. */
++		extern int origin_service_trial;
++		if (origin_service_trial) return TAWCROOT_PROC_SHADOW_NONE;

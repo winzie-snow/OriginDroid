@@ -2,10 +2,14 @@ package dev.winzie.origindroid
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
+import androidx.compose.ui.platform.LocalView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -30,16 +34,21 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private val model by viewModels<GuestModel>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-            MaterialTheme(colorScheme = colors) { App() }
+            MaterialTheme(colorScheme = colors) { App(model) }
         }
     }
 }
@@ -79,18 +88,32 @@ private fun DeviceCard(report: List<Pair<String, String>>) {
 }
 
 @Composable
-private fun App() {
+private fun App(model: GuestModel) {
     val context = LocalContext.current
     val store = remember { Containers(context) }
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test40")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
+    var selected by remember { mutableStateOf<Uri?>(null) }
+    var checkJob by remember { mutableStateOf<Job?>(null) }
+    val checkStatus = remember { MutableStateFlow("") }
+    val status by checkStatus.collectAsState()
     var pendingDelete by remember { mutableStateOf<Container?>(null) }
     var busy by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    val runtime: ContainerRuntime = NoRuntime
+    val guest by model.state.collectAsState()
+    var screen by rememberSaveable { mutableStateOf(false) }
+    var reviewing by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    DisposableEffect(guest.active, guest.stage == Stage.IMPORTING, checkJob != null) {
+        view.keepScreenOn = guest.active || guest.stage == Stage.IMPORTING || checkJob != null
+        onDispose { view.keepScreenOn = false }
+    }
+    LaunchedEffect(guest.active) { if (!guest.active) screen = false }
+    if (reviewing) LogDialog(model, guest.report) { reviewing = false }
     val tabs = listOf("Device", "Firmware", "Containers")
     val icons = listOf(R.drawable.ic_device, R.drawable.ic_firmware, R.drawable.ic_containers)
 
@@ -114,8 +137,66 @@ private fun App() {
         }
     }
 
+    fun checkImages(document: Uri, inventory: Boolean = false, trial: TrialSource? = null,
+                    art: Boolean = false, binder: Boolean = false, framework: Boolean = false,
+                    zygote: ZygoteMode? = null) {
+        if (busy) return
+        if (trial != null && (guest.active || guest.stage == Stage.IMPORTING)) return
+        val original = firmware ?: return
+        busy = true
+        checkStatus.value = "Reading the selected file…"
+        checkJob = scope.launch {
+            try {
+                val checked = withContext(Dispatchers.IO) {
+                    val show: (String) -> Unit = { message ->
+                        ensureActive()
+                        checkStatus.value = message
+                    }
+                    if (!inventory && trial == null) inspect(context, document, show)
+                    else {
+                        val fd = requireNotNull(context.contentResolver.openFileDescriptor(document, "r"))
+                        val lines = ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
+                            when {
+                                trial == null -> Inventory.inspect(input.channel, context.cacheDir, show)
+                                original.preview.trialSource != trial ||
+                                    context.packageName != "dev.winzie.origindroid.runtime.test40" ||
+                                    android.system.Os.getuid() != android.system.Os.geteuid() ||
+                                    android.system.Os.getuid() % 100000 !in 10000..19999 ||
+                                    !android.os.Process.is64Bit() || "arm64-v8a" !in Build.SUPPORTED_64_BIT_ABIS ->
+                                    listOf("Stopped · this test requires the ordinary ARM64 app identity.")
+                                else -> {
+                                    val probe = if (art || binder) context.assets.open("origin-probe.dex").use {
+                                        it.readBytes()
+                                    } else null
+                                    val client = if (binder) context.assets.open("origin-binder").use {
+                                        it.readBytes()
+                                    } else null
+                                    val supervisor = zygote?.let { mode ->
+                                        ZygoteRequest(mode, context.assets.open("origin-zygote").use { it.readBytes() })
+                                    }
+                                    Arm64Trial.run(input.channel, context.noBackupFilesDir, trial,
+                                        File(context.applicationInfo.nativeLibraryDir), show, probe, client, framework, supervisor)
+                                }
+                            }
+                        }
+                        original.copy(preview = original.preview.copy(details = lines))
+                    }
+                }
+                firmware = checked
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                snackbar.showSnackbar("Couldn’t check the images. Select the local ZIP again.")
+            } finally {
+                checkJob = null
+                busy = false
+            }
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        selected = uri
         firmware = null
         busy = true
         scope.launch {
@@ -144,10 +225,15 @@ private fun App() {
         )
     }
 
+    if (screen && guest.active) {
+        RunningGuest(model, guest, close = { screen = false }, review = { reviewing = true })
+        return
+    }
+
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
         NavigationBar {
             tabs.forEachIndexed { i, label ->
-                NavigationBarItem(selected = tab == i, onClick = { tab = i },
+                NavigationBarItem(selected = tab == i, onClick = { tab = i }, enabled = checkJob == null || i == tab,
                     label = { Text(label) }, icon = { Icon(painterResource(icons[i]), null) })
             }
         }
@@ -159,7 +245,7 @@ private fun App() {
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
-                    Text("OriginDroid  /  Preview", style = MaterialTheme.typography.labelLarge,
+                    Text(label, style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary)
                     Text(tabs[tab], style = MaterialTheme.typography.displaySmall)
                 }
@@ -177,25 +263,67 @@ private fun App() {
                                 }
                             }
                         }
-                        item { Text("The target is OriginOS 5 on ARM64. This report describes your phone. Guest boot support is untested.") }
+                        item { Text("This report describes the host phone. This test targets a native Android 13 guest. OriginOS 5 is a later milestone.") }
                     }
                     1 -> {
                         item {
                             Panel("Inspect a local file") {
-                                Text("Select an OTA ZIP, payload.bin or partition image. The app reads a limited preview and leaves your file unchanged.")
+                                Text("Choose the repaired X100 ZIP or the Android 15 QPR2 ARM64 AOSP ZIP. Selecting a file only previews it.")
                                 Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Choose firmware file") }
                                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (checkJob != null) {
+                                    Text(status)
+                                    TextButton(onClick = { checkJob?.cancel() }) { Text("Cancel check") }
+                                } else if (selected != null) {
+                                    firmware?.preview?.trialSource?.let { source ->
+                                        val available = !guest.active && guest.stage != Stage.IMPORTING
+                                        Text("Run the preload test to load guest classes and resources before checking both Zygote sockets. The original Zygote test defers preload. Both run the framework checks first and stop before app launch. Keep this screen open with 12 GB free.")
+                                        if (!available) Text("Finish importing or stop Android 13 first.")
+                                        Button(onClick = { selected?.let { checkImages(it, trial = source, binder = true, framework = true, zygote = ZygoteMode.EAGER) } },
+                                            enabled = !busy && available) { Text("Run preload test") }
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source, binder = true, framework = true, zygote = ZygoteMode.LAZY) } },
+                                            enabled = !busy && available) { Text("Run Zygote test") }
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source, binder = true, framework = true) } },
+                                            enabled = !busy && available) { Text("Run framework test") }
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source, binder = true) } },
+                                            enabled = !busy && available) { Text("Run Binder test") }
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source, art = true) } },
+                                            enabled = !busy && available) { Text("Run ART test") }
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, trial = source) } },
+                                            enabled = !busy && available) { Text("Run ARM64 test") }
+                                    }
+                                    if (firmware?.preview?.canListFiles == true) {
+                                        Text("Check startup files offline without running them. Raw system.img files support inspection only.")
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it, inventory = true) } }, enabled = !busy) {
+                                            Text("Check Android runtime")
+                                        }
+                                    }
+                                    if (firmware?.preview?.canVerify == true) {
+                                        OutlinedButton(onClick = { selected?.let { checkImages(it) } }, enabled = !busy) {
+                                            Text("Check image hashes")
+                                        }
+                                    }
+                                }
                             }
                         }
                         firmware?.let { f ->
                             item {
                                 Panel(f.name) {
                                     Text(f.preview.format + if (f.size >= 0) " • ${f.size / 1_048_576} MiB" else "")
-                                    f.preview.details.forEach { Text(it) }
+                                    if (f.preview.details.isNotEmpty()) {
+                                        TextButton(enabled = !busy, onClick = {
+                                            val text = f.preview.details.joinToString("\n")
+                                            context.getSystemService(ClipboardManager::class.java)
+                                                ?.setPrimaryClip(ClipData.newPlainText("Firmware preview", text))
+                                            if (Build.VERSION.SDK_INT < 33)
+                                                Toast.makeText(context, "Preview copied", Toast.LENGTH_SHORT).show()
+                                        }) { Text("Copy preview") }
+                                        Text(f.preview.details.joinToString("\n"))
+                                    }
                                     if (f.preview.recognised) {
-                                        Text("Headers alone can’t confirm authenticity or boot support. Only the name and format will be saved.")
+                                        Text("Saving keeps only the name and format. It won’t install or start this firmware.")
                                         Button(onClick = { changeRecords { store.create(f) } }, enabled = !busy) {
-                                            Text("Save container record")
+                                            Text("Save firmware record")
                                         }
                                     }
                                 }
@@ -203,18 +331,14 @@ private fun App() {
                         }
                     }
                     else -> {
-                        item { Text(runtime.blocker.orEmpty()) }
-                        if (containers.isEmpty()) item {
-                            Panel("No saved containers") {
-                                Text("Choose a file to preview its format and save a record.")
-                                OutlinedButton(onClick = { tab = 1 }) { Text("Inspect firmware") }
-                            }
-                        }
+                        item { ContainerCard(model, guest, open = { screen = true }, review = { reviewing = true }) }
+                        item { Text("This test supports Android 13 only. Vivo firmware can be inspected on the Firmware tab.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        if (containers.isNotEmpty()) item { Text("Firmware records", style = MaterialTheme.typography.titleLarge) }
                         items(containers, key = { it.id }) { record ->
                             Panel(record.name) {
                                 Text(record.format)
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Button(onClick = { runtime.start(store.dir(record.id)) }, enabled = runtime.blocker == null) { Text("Start") }
+                                    Text("Preview only", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     TextButton(onClick = { pendingDelete = record }, enabled = !busy) { Text("Remove") }
                                 }
                             }

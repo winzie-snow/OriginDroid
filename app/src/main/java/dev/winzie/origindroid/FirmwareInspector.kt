@@ -5,7 +5,26 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
-data class Inspection(val format: String, val recognised: Boolean, val details: List<String> = emptyList())
+// Only structured results from the parser may qualify an operation for repair.
+// Never interpret strings from a displayed report or a document name as evidence.
+internal class VendorMismatch(val offset: Long, val length: Long, val decoded: Long, val expected: ByteArray)
+internal data class OtaLayout(
+    val firstBlob: Long, val blobBytes: Long, val partitions: List<ImagePlan>
+)
+internal data class StoredPayload(val start: Long, val length: Long, val crc: Long)
+internal class ManifestProof(val length: Int, val digest: ByteArray)
+class OtaEvidence {
+    internal var build: String? = null
+    internal var vendorMismatch: VendorMismatch? = null
+    internal var vendorMatched = false
+    internal var verified = 0
+    internal var layout: OtaLayout? = null
+    internal var payload: StoredPayload? = null
+    internal var manifestProof: ManifestProof? = null
+}
+
+data class Inspection(val format: String, val recognised: Boolean, val details: List<String> = emptyList(),
+                      val canVerify: Boolean = false, val evidence: OtaEvidence = OtaEvidence())
 
 private const val LIMIT = 2 * 1024 * 1024
 private const val METADATA_LIMIT = 65536
@@ -46,7 +65,7 @@ private class PreviewStream(source: InputStream) : FilterInputStream(source) {
     }
 }
 
-private fun imageType(head: ByteArray): String? = when {
+internal fun imageType(head: ByteArray): String? = when {
     head.has(0, 0x3A, 0xFF, 0x26, 0xED) -> "Android sparse image"
     head.has(4096, 0x67, 0x44, 0x6C, 0x61) -> "Dynamic partitions (super) image"
     head.has(1024, 0xE2, 0xE1, 0xF5, 0xE0) -> "EROFS image"
@@ -58,10 +77,7 @@ private fun isPayload(head: ByteArray): Boolean =
     head.size >= 24 && head.has(0, 0x43, 0x72, 0x41, 0x55, 0, 0, 0, 0, 0, 0, 0, 2)
 
 private fun metadata(bytes: ByteArray): List<String> {
-    val allowed = setOf("post-build", "post-sdk-level", "pre-device", "ota-type", "pre-build-incremental")
-    val values = bytes.toString(Charsets.UTF_8).lineSequence()
-        .filter { '=' in it && it.substringBefore('=') in allowed }
-        .associate { it.substringBefore('=') to it.substringAfter('=').take(200) }
+    val values = textMetadata(bytes)
     return buildList {
         values["post-sdk-level"]?.let {
             add(if (it == "35") "Android 15 (API 35)" else "Target API $it differs from Android 15 (API 35)")
@@ -69,7 +85,7 @@ private fun metadata(bytes: ByteArray): List<String> {
         values["pre-device"]?.let { add("Device: $it") }
         values["post-build"]?.let { add("Build: $it") }
         values["ota-type"]?.let { add("OTA type: $it") }
-        if ("pre-build-incremental" in values) add("May require a previous build. Prefer a full OTA.")
+        if ("pre-build" in values || "pre-build-incremental" in values) add("May require a previous build. Prefer a full OTA.")
     }
 }
 
@@ -91,7 +107,9 @@ private fun inspectZip(source: InputStream): Inspection {
                     if (kind != null) {
                         recognised = true
                         details += "${name.take(120)} • $kind"
-                        details += "Preview ends at the first recognised image or payload."
+                        details += if (isPayload(head))
+                            "Header only. Couldn’t read the ZIP index. Try a local copy in Downloads."
+                        else "Preview ends at the first recognised image."
                         break
                     }
                 } else if (entry.name == "META-INF/com/android/metadata" ||
