@@ -368,6 +368,22 @@ for font in LargeA LargeB; do
 done
 mke2fs -q -t ext4 -b 4096 -d "$eager" -F "$dir/eager-large.ext4" 98304
 rm "$system/fonts/LargeA.ttc" "$system/fonts/LargeB.ttc"
+# Exercise a single verified familyset in both directions, keeping links,
+# incompatible roots and existing distinct files out of compatibility copying.
+legacy="$system/etc/fonts.xml"
+fallback="$system/etc/font_fallback.xml"
+rm "$fallback"
+printf '%s\n' '<?xml version="1.0"?>' '<!-- fixture -->' '<familyset version="23"></familyset>' > "$legacy"
+mkfs.erofs -zlz4 "$dir/eager-legacy.erofs" "$eager"
+mv "$legacy" "$fallback"
+mke2fs -q -t ext4 -b 4096 -d "$eager" -F "$dir/eager-fallback.ext4" 16384
+ln -s /outside/private "$legacy"
+mkfs.erofs -zlz4 "$dir/eager-font-link.erofs" "$eager"
+rm "$legacy"
+printf '<other/>' > "$fallback"
+mkfs.erofs -zlz4 "$dir/eager-font-other.erofs" "$eager"
+printf '<familyset/>' > "$legacy"
+cp "$legacy" "$fallback"
 rm "$system/lib64/libpreload_fixture.so"
 mkfs.erofs -zlz4 "$dir/eager-missing-edge.erofs" "$eager"
 cp "$dir/preload-edge.elf" "$system/lib64/libpreload_fixture.so"

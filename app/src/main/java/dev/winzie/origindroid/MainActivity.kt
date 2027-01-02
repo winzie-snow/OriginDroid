@@ -94,7 +94,7 @@ private fun App(model: GuestModel) {
     val report = remember { deviceReport(context) }
     val scope = rememberCoroutineScope()
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test36")) 1 else 2) }
+    var tab by rememberSaveable { mutableIntStateOf(if (context.packageName.endsWith(".test37")) 1 else 2) }
     var containers by remember { mutableStateOf<List<Container>>(emptyList()) }
     var firmware by remember { mutableStateOf<Firmware?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
@@ -159,7 +159,7 @@ private fun App(model: GuestModel) {
                             when {
                                 trial == null -> Inventory.inspect(input.channel, context.cacheDir, show)
                                 original.preview.trialSource != trial ||
-                                    context.packageName != "dev.winzie.origindroid.runtime.test36" ||
+                                    context.packageName != "dev.winzie.origindroid.runtime.test37" ||
                                     android.system.Os.getuid() != android.system.Os.geteuid() ||
                                     android.system.Os.getuid() % 100000 !in 10000..19999 ||
                                     !android.os.Process.is64Bit() || "arm64-v8a" !in Build.SUPPORTED_64_BIT_ABIS ->

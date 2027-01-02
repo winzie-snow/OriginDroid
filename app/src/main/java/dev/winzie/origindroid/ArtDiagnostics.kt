@@ -17,6 +17,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
     private var fdMisses = 0
     private var pathFallbacks = 0
     private var lateLinkerErrors = 0
+    private var lateCauses = 0
 
     // Android text datagrams are an 11-byte packed header, one priority byte,
     // a NUL-terminated tag and the message. Never export the tag, TID or time.
@@ -52,10 +53,15 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
             clipped = true
             // Early errors (including Trace) can fill the sample before a
             // later JNI load fails. Bound both further scans and retention.
-            if (priority != 6 || received[priority] > 544 || lateLinkerErrors >= 4) return
+            if (priority != 6 || received[priority] > 544) return
             val message = String(data, end + 1, minOf(count - end - 1, 1024), Charsets.UTF_8)
-            if (!linkerFailure.containsMatchIn(message) && !(zygote && zygoteFailure.containsMatchIn(message))) return
-            lateLinkerErrors++
+            if (zygote && preload != null && lateCauses < 4 && "Caused by:" in message) {
+                lateCauses++
+            } else {
+                if (lateLinkerErrors >= 4 || (!linkerFailure.containsMatchIn(message) &&
+                    !(zygote && zygoteFailure.containsMatchIn(message)))) return
+                lateLinkerErrors++
+            }
         }
         records += priority to data.copyOfRange(end + 1, count)
     }
@@ -72,13 +78,38 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
         var firstLinker: String? = null
         var firstZygote: String? = null
         var firstStderr: String? = null
+        val eager = zygote && preload != null
+        var firstCause: String? = null
+        var lastCause: String? = null
+        val javaFrames = linkedSetOf<String>()
         fun collect(source: String, value: String) {
-            for (raw in value.lineSequence().take(128)) {
+            // A Java exception can follow hundreds of warnings on stderr.
+            // The input is still capped at 64 KiB, and output at ten lines.
+            val limit = if (eager && source == "stderr") 1024 else 128
+            var inTrace = false
+            for (raw in value.lineSequence().take(limit)) {
                 val line = raw.trim().take(4096)
                 if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line ||
                     "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line ||
                     "OD30_" in line || "OD31_" in line || "OD32_" in line || "OD33_" in line ||
-                    "OD34_" in line || "OD35_" in line) continue
+                    "OD34_" in line || "OD35_" in line || "OD37_" in line) continue
+                if (eager) {
+                    if (line.startsWith("Caused by: ")) {
+                        val cause = sanitize(line)
+                        if (firstCause == null) firstCause = cause
+                        if (cause != lastCause) javaFrames.clear()
+                        lastCause = cause
+                        inTrace = true
+                    } else if ("ExceptionInInitializerError" in line) {
+                        inTrace = lastCause == null
+                    } else if (inTrace && line.startsWith("at ")) {
+                        if (javaFrames.size < 3)
+                            javaFrame.find(line)?.groupValues?.get(1)?.let { javaFrames += sanitize(it) }
+                        continue
+                    } else if (line.isNotEmpty()) {
+                        inTrace = false
+                    }
+                }
                 if (frameLine.containsMatchIn(line)) {
                     // An incidental JNI_CreateJavaVM in a backtrace is not
                     // evidence of a JNI violation. Keep only ART call names.
@@ -118,7 +149,15 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
             clipped -> "$packets warning/error packets · sample capped"
             else -> "$packets warning/error packets"
         }
-        val selected = listOfNotNull(fatalCause, firstAbort, firstZygote, firstLinker, firstFatal, firstError, firstStderr).toMutableSet()
+        // Reserve the innermost cause even when earlier setup errors filled
+        // the sample. The same exception often arrives on both channels.
+        val causes = listOfNotNull(firstCause, lastCause).distinct().map { details[it] ?: "Java · $it" }
+        val javaSample = if (javaFrames.isEmpty()) null else
+            "Java stack sample · " + javaFrames.joinToString(" → ").take(330)
+        val selected = linkedSetOf<String>()
+        selected += listOfNotNull(fatalCause, firstAbort, firstZygote, firstLinker)
+        selected += causes
+        selected += listOfNotNull(javaSample, firstFatal, firstError, firstStderr)
         selected += details.values.filterNot { it.startsWith("W · ") }.take(6)
         selected += details.values.filter { it.startsWith("W · ") }.takeLast(2)
         return buildList {
@@ -142,6 +181,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
         val sourceLocation = Regex("""\b[\w.-]{1,96}\.(?:cc|cpp|c|h|java):\d{1,7}\]""")
         val frameLine = Regex("""(?i)(?:native:\s*)?#\d{1,3}\s+(?:pc\b|0x)|\bnative:\s+(?:/|0x)""")
         val frame = Regex("""\b(art::(?:[A-Za-z0-9_]{1,48}::){1,3}[A-Za-z0-9_]{1,64})\(""")
+        val javaFrame = Regex("""^at ((?:android|com\.android|com\.vivo|vivo|java|libcore|org\.xmlpull)\.[A-Za-z0-9_$.]{1,100}\.(?:[A-Za-z0-9_$-]{1,80}|<clinit>|<init>))\(""")
         val dumpLine = Regex("""(?i)Runtime aborting|Dumping all threads|DALVIK THREADS|Aborting thread|^\s*(?:[^ ]+:\d+\]\s*)?(?:\||at |held mutexes|kernel:|sysTid=|stack=|native:|backtrace:)|\b(?:sysTid|tid|sCount)=\d+""")
         val privateData = Regex("""(?i)(?:\b[a-z][a-z0-9+.-]{0,18}://|/(?:data/(?!local/tmp/origin-probe\.dex\b|dalvik-cache/|misc/apexdata/com\.android\.art/)|sdcard/|mnt/|storage/|home/|private/|proc/(?:\d+/)?(?:cmdline|environ))|\b(?:password|passwd|cookie|token|access_token|authorization|bearer|api[_-]?key|secret|serial)\b|[\w.-]+\.(?:zip|vrom)\b).*""")
         val ids = Regex("""(?i)\b(?:0x[0-9a-f]+|[0-9a-f]{8,}|[a-z0-9_-]{40,})\b|(?:[0-9a-f]{0,4}:){3,}[0-9a-f:]*""")

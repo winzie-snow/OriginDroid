@@ -200,11 +200,11 @@ internal object FrameworkTrial {
 
     // No zygote flags, init scripts, user commands or shell.
     fun command(tool: File, guest: TrialRoot, session: File? = null, jars: List<String> = emptyList(),
-                nonce: String = ""): ProcessBuilder {
+                nonce: String = "", checkFonts: Boolean = false): ProcessBuilder {
         val args = launcher(tool, guest)
         val cp = jars.joinToString(":")
         if (session == null) {
-            require(nonce.isEmpty() && jars.isEmpty())
+            require(nonce.isEmpty() && jars.isEmpty() && !checkFonts)
             args += listOf("--", LINKER, "--list", APP_PROCESS)
         } else {
             require(validNonce.matches(nonce))
@@ -215,6 +215,7 @@ internal object FrameworkTrial {
                 "-Ximage:/system/non-existent/boot.art", "-Xnoimage-dex2oat",
                 "-Djava.io.tmpdir=/data/local/tmp", "-cp", PROBE_PATH,
                 "/system/bin", "OriginFramework", nonce)
+            if (checkFonts) args += "--check-fonts"
         }
         return ProcessBuilder(args).directory(guest.root).apply {
             ArtTrial.environment(environment(), cp)
@@ -253,7 +254,35 @@ internal object FrameworkTrial {
         return "Framework interrupted · last checkpoint · $last"
     }
 
-    fun verify(nonce: String, result: TrialResult, report: MutableList<String>) {
+    // These two optional observations cannot satisfy a framework checkpoint
+    // or the independently checked preload transcript in the next process.
+    private fun fontSummary(text: String): String {
+        val events = text.lineSequence().filter { it.startsWith("OD37_") || it.startsWith("OD24_") }.toList()
+        val unknown = "Font check · guest tool results unconfirmed"
+        if (events.size != stages.size + 2 || events.lastIndexOf("OD24_PARCEL") != stages.lastIndex - 1 ||
+            !events.last().startsWith("OD24_OK ")) return unknown
+        val probes = events.subList(stages.lastIndex, events.lastIndex)
+        if (!probes[0].startsWith("OD37_ICU ") || !probes[1].startsWith("OD37_TYPEFACE ")) return unknown
+        fun outcome(code: String, success: String) = when (code) {
+            "OK" -> success
+            "RESOURCE" -> "missing resource"
+            "CLASS" -> "missing class"
+            "NATIVE" -> "native link error"
+            "REFLECTION" -> "method lookup failed"
+            "IO" -> "I/O error"
+            "SECURITY" -> "access denied"
+            "NULL" -> "null pointer"
+            "ARGUMENT" -> "invalid argument"
+            "ERROR" -> "initialization failed"
+            else -> null
+        }
+        val script = probes[0].substringAfter(' ')
+        val icu = if (script == "SCRIPT") "unexpected script" else outcome(script, "en-US → Latn") ?: return unknown
+        val face = outcome(probes[1].substringAfter(' '), "initialized") ?: return unknown
+        return "Font check · guest tool · ICU $icu · Typeface $face"
+    }
+
+    fun verify(nonce: String, result: TrialResult, report: MutableList<String>, checkFonts: Boolean = false) {
         val (seen, exact) = markers(nonce, result.text)
         for (i in 0 until minOf(stages.lastIndex, seen)) report += "Framework · ${stages[i]} confirmed"
         val stage = stages.getOrNull(seen) ?: "process exit"
@@ -262,5 +291,6 @@ internal object FrameworkTrial {
         layout(exact, "app_process64 · $stage · missing or unexpected evidence")
         report += "Java Binder · manager [android.os.IServiceManager] · ping answered"
         report += "Framework test passed · app_process64 tool exited 0"
+        if (checkFonts) report += fontSummary(result.text)
     }
 }

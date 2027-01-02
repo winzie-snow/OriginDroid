@@ -158,6 +158,43 @@ class ArtDiagnosticsTest {
             "Accepting command" in it })
     }
 
+    @Test fun eagerFailureKeepsTheDeepestCauseAndOnlyJavaMethodNames() {
+        val logs = ArtDiagnostics(true, PreloadTrace())
+        repeat(70) { logs.send("early error: $it", 6) }
+        logs.send("Error preloading android.graphics.Typeface.", 6)
+        val chain = "java.lang.ExceptionInInitializerError\n" +
+            "  at android.graphics.Typeface.<clinit>(Typeface.java:123)\n" +
+            "Caused by: java.lang.IllegalStateException: bad input\n" +
+            "  at android.graphics.Typeface.init(Typeface.java:321)\n" +
+            "Caused by: java.util.MissingResourceException: data /data/user/PRIVATE\n" +
+            "  at android.icu.impl.locale.LikelySubtags.<clinit>(/sdcard/PRIVATE.java:51)\n" +
+            "  at android.icu.util.ULocale.addLikelySubtags(ULocale.java:123)\n" +
+            "  at unrelated.PRIVATE.method(Foo.java:42)"
+        logs.send(chain, 6)
+        logs.stderr("ignored\n".repeat(180) + "Exception in thread \"main\" $chain\nerror: OD37_TYPEFACE PRIVATE")
+        val lines = logs.failure(true)
+        val text = lines.joinToString()
+        assertTrue(text, "Error preloading android.graphics.Typeface" in text)
+        assertTrue(text, "IllegalStateException: bad input" in text)
+        assertEquals(1, lines.count { "MissingResourceException: data [private]" in it })
+        assertTrue(text, "LikelySubtags.<clinit> → android.icu.util.ULocale.addLikelySubtags" in text)
+        for (part in listOf("PRIVATE", "OD37_", ".java:", "Typeface.init", "/sdcard/")) assertFalse(text, part in text)
+        assertTrue(lines.size <= 12 && lines.all { it.length <= 360 })
+    }
+
+    @Test fun lateEagerStderrDoesNotRequireTheSocketOrExposeAnUnrelatedStack() {
+        val logs = ArtDiagnostics(true, PreloadTrace())
+        logs.stderr("ignored\n".repeat(170) + "Exception in thread \"main\" java.lang.ExceptionInInitializerError\n" +
+            "Caused by: java.lang.NullPointerException: missing family\n" +
+            "  at android.graphics.fonts.SystemFonts.buildSystemFallback(SystemFonts.java:55)\n" +
+            "unrelated\n  at android.graphics.Other.PRIVATE(other.java:10)")
+        val lines = logs.failure(false)
+        assertTrue(lines.first().contains("socket unavailable"))
+        assertTrue(lines.any { "Caused by: java.lang.NullPointerException" in it })
+        assertTrue(lines.any { "Java stack sample · android.graphics.fonts.SystemFonts.buildSystemFallback" in it })
+        assertFalse(lines.any { "PRIVATE" in it })
+    }
+
     @Test fun boundedBurstsReserveFatalAndStderrWithoutCrossStepState() {
         val logs = ArtDiagnostics()
         repeat(150) { logs.send("warning $it · could not open boot image", 5) }

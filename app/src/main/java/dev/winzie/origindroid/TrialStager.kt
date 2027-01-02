@@ -526,6 +526,13 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             for (name in PreloadInputs.windowJars) cache(ext, extBase, "/system_ext", name)
             report += "Preload · $cached additional framework JARs available · DEX headers checked"
 
+            // prepareArt already verified these data files. Report only the
+            // count and size, so a guest ICU failure can be distinguished
+            // from having no i18n data staged at all.
+            val icu = output("/apex/com.android.i18n/etc/icu").listFiles().orEmpty()
+                .filter { it.isFile && it.name.endsWith(".dat") }
+            report += "Preload · ICU data · i18n packages ×${icu.size} (${icu.sumOf { it.length() }} bytes)"
+
             // Text assets have a separate aggregate cap. Select just the two
             // configuration files, font containers and hyphenation dictionaries.
             val assets = linkedMapOf<String, Long>()
@@ -533,8 +540,31 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 val file = tree.find(base + path) ?: return
                 if (file.regular && file.size > 0) assets[path] = file.size
             }
-            asset("etc/fonts.xml")
-            asset("etc/font_fallback.xml")
+            // Some builds ship just one of Android 15's familyset files.
+            // Keep both originals when present. Never replace an existing
+            // entry (including a link), or derive a source path from XML.
+            val configs = listOf(PreloadInputs.LEGACY, PreloadInputs.FALLBACK)
+            val inputs = configs.associateWith { tree.find(base + it) }
+            for (path in configs) asset(path)
+            report += "Preload · font config · " + configs.joinToString(" · ") { path ->
+                val node = inputs[path]
+                val state = when {
+                    node == null -> "absent"
+                    path in assets -> "${node.size} bytes"
+                    node.symlink -> "link skipped"
+                    else -> "unusable"
+                }
+                "${path.substringAfterLast('/')} $state"
+            }
+            val original = configs.singleOrNull { it in assets }
+            val missing = configs.singleOrNull { inputs[it] == null }
+            val alternate = if (original != null && missing != null && assets.getValue(original) <= 1048576L) {
+                val header = tree.prefix(requireNotNull(inputs[original]), 16384)
+                if (header != null && PreloadInputs.familySetPrefix(header)) {
+                    assets[missing] = assets.getValue(original)
+                    missing to original
+                } else null
+            } else null
             fun select(dir: String, match: Regex) {
                 val parent = tree.find(base + dir)?.takeIf { it.directory } ?: return
                 for (name in tree.children(parent).keys) {
@@ -545,8 +575,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             select("fonts", PreloadInputs.font)
             select("usr/hyphen-data", PreloadInputs.dictionary)
             budget.stageText(assets, report, { work.usableSpace }) { path, text ->
-                copy(tree, base + path, "/system/$path", text)
+                val from = if (alternate != null && path == alternate.first) alternate.second else path
+                copy(tree, base + from, "/system/$path", text)
             }
+            if (alternate != null)
+                report += "Preload · font compatibility copy · /system/${alternate.first} from /system/${alternate.second} · verified"
         }
 
         fun prepare(zygoteSource: TrialSource? = null, preload: Boolean = false): List<String> {

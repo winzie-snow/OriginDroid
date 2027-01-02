@@ -61,6 +61,8 @@ internal object GuestRegistry {
             keys["config.disable_renderscript"] = "true"
             keys["log.tag.Zygote"] = "I"
             keys["log.tag.Resources"] = "I"
+            keys["log.tag.Typeface"] = "I"
+            keys["log.tag.SystemFonts"] = "I"
         }
         return encode(keys)
     }

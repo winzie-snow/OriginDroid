@@ -1,8 +1,20 @@
-# OriginDroid handoff · 2027-01-01
+# OriginDroid handoff · 2027-01-02
 
 ## Current milestone
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
+
+## 0.37 · Typeface initialization
+
+**0.36 phone result.** The verified PD2309 guest staged 294,719,958 bytes across one font XML, 316 fonts and 53 hyphenation files. All 370 passed SHA-256 read-back. Conscrypt lookup, the framework tool and Java Binder passed. Eager Zygote read and closed the class list. Android reported a start event and an error initializing `android.graphics.Typeface`. The report retained an ExceptionInInitializerError without the underlying cause. The separate missing synthetic class warning does not identify that cause. The early exit code of zero left preload and both listeners unconfirmed.
+
+**Font inputs.** Android 15 [Typeface](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/graphics/java/android/graphics/Typeface.java#L1470-L1502) uses ICU script lookup and reads legacy font data during initialization. [SystemFonts](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/graphics/java/android/graphics/fonts/SystemFonts.java#L339-L379) can also select font_fallback.xml. Both names use [FontListParser](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/graphics/java/android/graphics/FontListParser.java#L103-L132). The Vivo build can differ. The 0.36 count did not identify the XML or prove a missing file caused the exception.
+
+**Compatibility test.** Report both source paths and the staged ICU data size. If one XML path is absent and the other is a regular file up to 1 MiB with a recognizable familyset root in the first 16 KiB, make a separate read-only copy of the original bytes at the missing name inside the temporary guest. Both copies count against the text budget and pass the same read-back checks. Do not follow XML paths, replace links or overwrite existing files. The compatibility copy can bring the text file count to 371. No class list or firmware edits.
+
+**Independent checks.** Only the eager trial requests two extra checks from OriginFramework after the Binder ping. Guest ICU must resolve en-US to Latn for a positive script result. The tool also initializes Typeface using the boot class loader. It reports fixed outcomes for caught failures. Zygote starts in a separate process with its own log collection. Its optional font messages identify configuration requests and count warmups. They cannot establish a successful read or prove preload. Reserve space in failure reports for masked nested causes and a short Java method sample. Keep the 0.35 supervisor and Android completion requirements unchanged.
+
+**Next phone test.** Keep 0.5 installed and leave 12 GB free. In the separate .test37 APK, select the repaired PD2309 ZIP under **Firmware** and tap **Run preload test** once. Review **Copy preview** for **Preload** ICU and configuration lines, **Font check** and the section from **Preparing guest Zygote** through the end. Include any nested causes and Java stack sample, or the first earlier stop. The 0.37 phone result is pending.
 
 ## 0.36 · Preload storage
 
@@ -12,7 +24,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Synthetic checks.** A generated ext4 image adds two sparse 128 MiB font containers to 36 bytes of selected inputs. The test streams the full logical files, checks their read-only copies and requires linker setup to finish. Small EROFS and ext4 fixtures check selection and byte counts. Budget tests exercise both limits, insufficient space before and during copying, and changes in file size.
 
-**Next phone test.** Leave 12 GB free and keep 0.5 installed. Use the separate .test36 APK. In **Firmware**, select the repaired PD2309 ZIP and tap **Run preload test** once. Keep the app open. Review **Copy preview** and include the **Preload** size and verification lines, **Conscrypt lookup** and the section from **Preparing guest Zygote** through cleanup. If preparation stops earlier, include the first failure. Eager preload on the phone is still unconfirmed. All 0.35 success criteria below still apply.
+**Historical 0.36 steps.** The owner used the separate .test36 APK and **Run preload test** with the repaired ZIP. See 0.37 for that result.
 
 ## 0.35 · Eager Zygote preload
 
@@ -504,7 +516,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the 0.36 text asset read-back, eager preload evidence, both listeners and cleanup before considering a separate fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the 0.37 font report, eager preload evidence, both listeners and cleanup before considering a separate fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

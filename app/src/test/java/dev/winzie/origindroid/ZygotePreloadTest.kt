@@ -21,6 +21,34 @@ class ZygotePreloadTest {
     private val colors = info("...preloaded 12 resources in 0ms.", "Resources")
     private val hooks = info("Called ZygoteHooks.endPreload()")
 
+    @Test fun recognizeFamilySetOnlyAtTheDocumentRoot() {
+        for (good in listOf("<familyset>", "\uFEFF<?xml version=\"1.0\"?>\n<!--note--><familyset version=\"23\">",
+            "<!--a--><!--b-->\n<familyset\nversion=\"23\">")) {
+            assertTrue(PreloadInputs.familySetPrefix(good.toByteArray()))
+        }
+        for (bad in listOf("", "<familyset", "<familysets>", "<other><familyset>", "<!-- <familyset> -->",
+            "<!DOCTYPE familyset><familyset>", "<?xml-stylesheet?><familyset>", "<!--broken<familyset>")) {
+            assertFalse(PreloadInputs.familySetPrefix(bad.toByteArray()))
+        }
+    }
+
+    @Test fun fontProgressIsBoundedAndNeverProvesCompletion() {
+        val trace = PreloadTrace()
+        val logs = ArtDiagnostics(true, trace)
+        logs.send(info("Preloading /system/fonts/PRIVATE.ttf <043>", "Typeface"))
+        logs.send(info("Loading font config from /system/etc/fonts.xml <044>", "SystemFonts"))
+        logs.send(info("Loading font config from /system/etc/fonts.xml", "SystemFonts"))
+        logs.send(info("Loading font config from /system/etc/font_fallback.xml", "SystemFonts"))
+        logs.send(info("Loading font config from /data/user/PRIVATE", "SystemFonts"))
+        logs.send(info("Failed to parse the system font configuration.\nPRIVATE", "SystemFonts", 6))
+        logs.send(info("...preloaded 12000 classes in 1500ms.", "Typeface"))
+        val lines = trace.summary()
+        assertTrue(lines.any { "fonts.xml, font_fallback.xml · warmups ×1" in it })
+        assertTrue(lines.any { "SystemFonts · XML parse failed" in it })
+        assertFalse(lines.any { "PRIVATE" in it || "12000" in it })
+        assertThrows(LayoutError::class.java) { trace.verify() }
+    }
+
     @Test fun classListCountsDescriptorsAndSynthesizedNamesWithoutEchoingThem() {
         val valid = listOf(" # fixture", "", "android.R\$id", "android.a.Class-IA", "[B", "[[Ljava.lang.String;")
         assertEquals(4, PreloadInputs.count(valid.asSequence()))

@@ -68,6 +68,37 @@ class FrameworkTrialTest {
         assertFalse(run.environment().keys.any { it.startsWith("LD_") })
         assertThrows(LayoutError::class.java) { FrameworkTrial.command(tool, root, session, jars + "/data/a.jar", nonce) }
         assertThrows(IllegalArgumentException::class.java) { FrameworkTrial.command(tool, root, session, jars, "bad") }
+        assertThrows(IllegalArgumentException::class.java) { FrameworkTrial.command(tool, root, checkFonts = true) }
+        val eager = BinderTrial(root, tool.parentFile!!, folder.newFolder(), mutableListOf(), preload = true) {}
+        val client = eager.command(BinderStep.FRAMEWORK, session, nonce, jars = jars)
+        assertEquals(args.drop(1) + "--check-fonts", client.command().drop(1))
+        assertFalse("--check-fonts" in eager.command(BinderStep.ZYGOTE, session, jars = jars).command())
+    }
+
+    @Test fun toolFontFindingsAreOptionalAndCannotSupplyTheBinderReply() {
+        val prefix = "OD24_ENTER\nOD24_MAPPINGS\nOD24_TRACE\nOD24_FRAMEWORK\nOD24_PARCEL\n"
+        val ok = "OD24_OK ${nonce.reversed()} android.os.IServiceManager\n"
+        val probes = "OD37_ICU OK\nOD37_TYPEFACE OK\n"
+        fun checked(markers: String, enabled: Boolean = true): String {
+            val lines = mutableListOf<String>()
+            FrameworkTrial.verify(nonce, TrialResult(0, prefix + markers + ok), lines, enabled)
+            return lines.last()
+        }
+        assertTrue(checked(probes).contains("ICU en-US → Latn · Typeface initialized"))
+        assertTrue(checked(probes, false).startsWith("Framework test passed"))
+        assertTrue(checked("OD37_ICU RESOURCE\nOD37_TYPEFACE CLASS\n")
+            .contains("ICU missing resource · Typeface missing class"))
+        for (bad in listOf("", probes + probes, "OD37_TYPEFACE OK\nOD37_ICU OK\n",
+            probes.replace("ICU OK", "ICU /data/PRIVATE"), probes.replace("TYPEFACE OK", "TYPEFACE SCRIPT")))
+            assertEquals("Font check · guest tool results unconfirmed", checked(bad))
+        assertThrows(LayoutError::class.java) {
+            FrameworkTrial.verify(nonce, TrialResult(0, prefix + probes), mutableListOf(), true)
+        }
+        for (stale in listOf(probes + prefix + ok, prefix + ok + probes)) {
+            val report = mutableListOf<String>()
+            FrameworkTrial.verify(nonce, TrialResult(0, stale), report, true)
+            assertEquals("Font check · guest tool results unconfirmed", report.last())
+        }
     }
 
     @Test fun listingRequiresRealRuntimeAndExactLinkerPaths() {
@@ -256,7 +287,7 @@ class FrameworkTrialTest {
         assertEquals("true", read("servicemanager.ready", eager))
         assertEquals("arm64-v8a", read("ro.product.cpu.abilist64", eager))
         for (key in listOf("ro.zygote.disable_gl_preload", "config.disable_renderscript",
-            "log.tag.Zygote", "log.tag.Resources")) {
+            "log.tag.Zygote", "log.tag.Resources", "log.tag.Typeface", "log.tag.SystemFonts")) {
             assertNull(read(key))
             assertEquals(if (key.startsWith("log.tag")) "I" else "true", read(key, eager))
         }
@@ -439,8 +470,11 @@ class FrameworkTrialTest {
                 assertTrue("namespace.com_android_conscrypt.link.default.shared_libs = libjavacrypto.so" in config.lines())
                 assertFalse("allow_all" in config || "vendor" in config)
                 assertTrue("Preload · /system/etc/preloaded-classes · 4 entries · read back" in lines)
+                assertTrue("Preload · ICU data · i18n packages ×1 (4 bytes)" in lines)
                 assertTrue(lines.any { "font configs ×2 (24 bytes) · fonts ×2 (8 bytes) · hyphenation files ×1 (4 bytes)" in it })
                 assertTrue("Preload · text assets verified · 5 files · SHA-256 read-back" in lines)
+                assertTrue(lines.any { "fonts.xml 12 bytes · font_fallback.xml 12 bytes" in it })
+                assertFalse(lines.any { "compatibility copy" in it })
                 assertTrue(lines.any { "5 additional framework JARs" in it })
                 for (path in listOf(PreloadInputs.CLASSES, ConscryptJni.PATH, "/system/lib64/libjnigraphics.so",
                     "/system/lib64/libpreload_fixture.so", "/system/fonts/Example-Regular.ttf", "/system/fonts/Fallback.ttc",
@@ -454,6 +488,36 @@ class FrameworkTrialTest {
                 for (path in listOf("system/framework/unused.jar", "system/fonts/Linked.otf", "system/fonts/never.bin",
                     "system/usr/hyphen-data/unrelated.hyb", "system_ext/framework/androidx.window.sidecar.jar"))
                     assertFalse(Files.exists(File(root, path).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            }
+        }
+    }
+
+    @Test fun singleGuestFamilySetCanSupplyEitherMissingLookupWithSeparateReadOnlyCopies() {
+        for ((image, missing) in listOf("eager-legacy.erofs" to PreloadInputs.FALLBACK,
+            "eager-fallback.ext4" to PreloadInputs.LEGACY)) {
+            withFramework(image) { framework, root, lines, _ ->
+                framework.prepare(TrialSource.X100, preload = true)
+                val legacy = File(root, "system/${PreloadInputs.LEGACY}")
+                val fallback = File(root, "system/${PreloadInputs.FALLBACK}")
+                assertTrue(lines.any { "font compatibility copy · /system/$missing from " in it })
+                assertTrue(lines.any { "font configs ×2 (${legacy.length() * 2} bytes)" in it })
+                assertTrue(legacy.readText().contains("<!-- fixture -->"))
+                assertArrayEquals(legacy.readBytes(), fallback.readBytes())
+                assertFalse(Files.isSameFile(legacy.toPath(), fallback.toPath()))
+                for (file in listOf(legacy, fallback))
+                    assertFalse(Files.getPosixFilePermissions(file.toPath()).any { it.name.endsWith("WRITE") })
+            }
+        }
+    }
+
+    @Test fun neverReplaceALinkOrDuplicateAnUnknownFontFormat() {
+        for (image in listOf("eager-font-link.erofs", "eager-font-other.erofs")) {
+            withFramework(image) { framework, root, lines, _ ->
+                framework.prepare(TrialSource.X100, preload = true)
+                assertFalse(Files.exists(File(root, "system/etc/fonts.xml").toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                assertTrue(File(root, "system/etc/font_fallback.xml").isFile)
+                assertFalse(lines.any { "compatibility copy" in it || "/outside" in it })
+                if ("link" in image) assertTrue(lines.any { "fonts.xml link skipped" in it })
             }
         }
     }

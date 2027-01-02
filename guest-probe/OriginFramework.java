@@ -28,8 +28,43 @@ public final class OriginFramework {
         if (!android) throw new IllegalStateException("Missing guest libandroid.so mapping");
     }
 
+    // Diagnostic only. This VM exits before the supervisor starts Zygote.
+    // Keep the guest exception text and any paths out of the marker stream.
+    private static String fontError(Throwable error) {
+        for (int i = 0; i < 8 && error.getCause() != null; ++i) error = error.getCause();
+        if (error instanceof Error && !(error instanceof LinkageError)) throw (Error) error;
+        if (error instanceof java.util.MissingResourceException) return "RESOURCE";
+        if (error instanceof UnsatisfiedLinkError) return "NATIVE";
+        if (error instanceof ClassNotFoundException || error instanceof NoClassDefFoundError) return "CLASS";
+        if (error instanceof ReflectiveOperationException) return "REFLECTION";
+        if (error instanceof IOException) return "IO";
+        if (error instanceof SecurityException) return "SECURITY";
+        if (error instanceof NullPointerException) return "NULL";
+        if (error instanceof IllegalArgumentException) return "ARGUMENT";
+        return "ERROR";
+    }
+
+    private static void checkFonts() {
+        try {
+            Class<?> locale = Class.forName("android.icu.util.ULocale", true, null);
+            Object en = locale.getMethod("forLanguageTag", String.class).invoke(null, "en-US");
+            Object full = locale.getMethod("addLikelySubtags", locale).invoke(null, en);
+            Object script = locale.getMethod("getScript").invoke(full);
+            mark("Latn".equals(script) ? "OD37_ICU OK" : "OD37_ICU SCRIPT");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            mark("OD37_ICU " + fontError(error));
+        }
+        try {
+            Class.forName("android.graphics.Typeface", true, null);
+            mark("OD37_TYPEFACE OK");
+        } catch (ClassNotFoundException | RuntimeException | LinkageError error) {
+            mark("OD37_TYPEFACE " + fontError(error));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        if (args.length != 1 || !args[0].matches("[0-9a-f]{32}")) throw new IllegalArgumentException();
+        boolean fonts = args.length == 2 && "--check-fonts".equals(args[1]);
+        if ((!fonts && args.length != 1) || !args[0].matches("[0-9a-f]{32}")) throw new IllegalArgumentException();
         mark("OD24_ENTER");
         checkMaps();
         mark("OD24_MAPPINGS");
@@ -63,6 +98,7 @@ public final class OriginFramework {
             throw new IllegalStateException("Missing manager reply");
         Object descriptor = binder.getMethod("getInterfaceDescriptor").invoke(remote);
         if (!"android.os.IServiceManager".equals(descriptor)) throw new IllegalStateException("Wrong manager");
+        if (fonts) checkFonts();
         mark("OD24_OK " + new StringBuilder(result).reverse().toString() + " " + descriptor);
     }
 }

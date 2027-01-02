@@ -7,6 +7,8 @@ import java.nio.ByteOrder
 /** These names never come from an intent, an init command or a class list. */
 internal object PreloadInputs {
     const val CLASSES = "/system/etc/preloaded-classes"
+    const val LEGACY = "etc/fonts.xml"
+    const val FALLBACK = "etc/font_fallback.xml"
     val systemJars = listOf("android.hidl.base-V1.0-java.jar", "android.hidl.manager-V1.0-java.jar",
         "android.test.base.jar", "org.apache.http.legacy.jar")
     val windowJars = listOf("androidx.window.extensions.jar", "androidx.window.sidecar.jar")
@@ -14,6 +16,32 @@ internal object PreloadInputs {
     val font = Regex("""[A-Za-z0-9][A-Za-z0-9+_.-]{0,123}\.(ttf|ttc|otf|otc)""", RegexOption.IGNORE_CASE)
     val dictionary = Regex("""hyph-[A-Za-z0-9_-]{1,48}\.hyb""")
     private val binaryName = Regex("""[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*""")
+
+    // Both Android 15 filenames feed FontListParser. Only recognize its
+    // familyset root, never interpret XML paths, entities or font names here.
+    fun familySetPrefix(bytes: ByteArray): Boolean {
+        val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+        var pos = 0
+        while (pos < text.length) {
+            if (text[pos].isWhitespace()) {
+                pos++
+                continue
+            }
+            val end = when {
+                pos == 0 && text.startsWith("<?xml", pos) && text.getOrNull(5)?.isWhitespace() == true -> "?>"
+                text.startsWith("<!--", pos) -> "-->"
+                else -> {
+                    if (!text.startsWith("<familyset", pos)) return false
+                    val next = text.getOrNull(pos + "<familyset".length) ?: return false
+                    return next in "> \n\r\t"
+                }
+            }
+            val at = text.indexOf(end, pos)
+            if (at < 0) return false
+            pos = at + end.length
+        }
+        return false
+    }
 
     // Class.forName also accepts JVM array names. R8 can generate names
     // with dashes. The trial only counts entries and passes the original file.
@@ -53,6 +81,9 @@ internal class PreloadTrace {
     private var classErrors = 0
     private var classMissing = 0
     private var problem: String? = null
+    private val fontConfigs = linkedSetOf<String>()
+    private var fontWarmups = 0
+    private var fontError: String? = null
 
     // Android 15 ZygoteInit writes two EventLog LONG values around preload().
     // The transport header is 11 bytes, followed by a tag, type and uptime.
@@ -76,12 +107,27 @@ internal class PreloadTrace {
         if (id == 2) return event(data, count)
         if (id != 0 && id != 3 || data[11].toInt() !in 4..6 || data[count - 1].toInt() != 0) return
         var end = 12
-        while (end < minOf(count, 22) && data[end].toInt() != 0) end++
+        while (end < minOf(count, 24) && data[end].toInt() != 0) end++
         if (end >= count - 1 || data[end].toInt() != 0) return
         val tag = String(data, 12, end - 12, Charsets.US_ASCII)
-        if (tag != "Zygote" && tag != "Resources") return
+        if (tag != "Zygote" && tag != "Resources" && tag != "SystemFonts" && tag != "Typeface") return
         val text = String(data, end + 1, minOf(256, count - end - 2), Charsets.UTF_8)
             .substringBefore('\n').trimEnd().replace(sequence, "")
+        // Requests are diagnostic only. Do not claim a successful open or
+        // retain an arbitrary font path from a guest log message.
+        if (tag == "SystemFonts" || tag == "Typeface") {
+            if (data[11].toInt() == 4 && tag == "Typeface" && text.startsWith("Preloading /system/fonts/")) {
+                fontWarmups++
+            } else if (tag == "SystemFonts") {
+                when (text) {
+                    "Loading font config from /system/${PreloadInputs.LEGACY}" -> fontConfigs += "fonts.xml"
+                    "Loading font config from /system/${PreloadInputs.FALLBACK}" -> fontConfigs += "font_fallback.xml"
+                    "Failed to open/read system font configurations." -> fontError = "open or read failed"
+                    "Failed to parse the system font configuration." -> fontError = "XML parse failed"
+                }
+            }
+            return
+        }
         if (data[11].toInt() != 4) {
             when {
                 tag == "Resources" && text.startsWith("Failure preloading resources") ->
@@ -110,6 +156,11 @@ internal class PreloadTrace {
     }
 
     fun summary(): List<String> = buildList {
+        if (fontConfigs.isNotEmpty() || fontWarmups > 0 || fontError != null) {
+            val configs = fontConfigs.joinToString().ifEmpty { "no config request logged" }
+            add("Preload · Zygote font requests · $configs · warmups ×$fontWarmups")
+            fontError?.let { add("Preload · SystemFonts · $it") }
+        }
         if (classes > 0) add("Preload · Android reported $classes classes")
         if (classMissing + classErrors > 0)
             add("Preload · class warnings · $classMissing missing · $classErrors native load errors")
