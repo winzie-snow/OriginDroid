@@ -89,6 +89,37 @@ class GuestRegistryTest {
         }
     }
 
+    @Test fun vivoNumberUsesOnlyTheExactSystemKeyAndRejectsAmbiguousInputs() {
+        val other = listOf("ro.vivo.os.build.display.id=OriginOS 5", "ro.build.version.release=15",
+            "ro.vivo.os.version.name=PRIVATE", "#ro.vivo.os.version=8.0", "persist.ro.vivo.os.version=5")
+        assertNull(VivoOsVersion.fromSystem(other))
+        val prop = "ro.vivo.os.version"
+        val good = listOf("$prop = 15.0 ", "$prop=15.0")
+        assertEquals("15.0", VivoOsVersion.fromSystem(other + good)?.value)
+        for (bad in listOf("", " ", "NaN", "15..0", "1e4", "15.000", "-1", "15.0=0",
+            "Infinity", "0x1p1", "15.0 PRIVATE", "12\u0000")) {
+            val error = assertThrows(LayoutError::class.java) { VivoOsVersion.fromSystem(listOf("$prop=$bad")) }
+            assertFalse("PRIVATE" in error.message.orEmpty())
+        }
+        assertThrows(LayoutError::class.java) { VivoOsVersion.fromSystem(good + "$prop=15.1") }
+    }
+
+    @Test fun bionicMustReadExactlyTheExpectedVersionAndOnlyAfterPublication() {
+        val version = requireNotNull(VivoOsVersion.fromSystem(listOf("ro.vivo.os.version=15.0")))
+        val ready = "OD22_READ true\n"
+        val marker = "OD38_VIVO_OS 15.0\n"
+        val result = TrialResult(0, ready + marker)
+        GuestRegistry.verifyRead(result, true, version)
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(result, true) }
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, "OD22_UNSET\n" + marker), false) }
+        for (bad in listOf(ready, marker, marker + ready, ready + marker + marker,
+            ready + marker.replace("15.0", "15"), ready + marker.replace("15.0", "15.2"))) {
+            assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, bad), true, version) }
+        }
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(1, result.text), true, version) }
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, result.text, fallback), true, version) }
+    }
+
     @Test fun requireLiveRegistryAndExactServiceIdentity() {
         val ok = TrialResult(0, list)
         GuestRegistry.verifyList(ok, true, false)

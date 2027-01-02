@@ -6,6 +6,24 @@ import java.nio.ByteOrder
 
 internal const val SERVICE_TOOL = "/system/bin/service"
 
+/** The OriginOS display name and Android release are separate from this value. */
+internal class VivoOsVersion private constructor(val value: String) {
+    companion object {
+        const val KEY = "ro.vivo.os.version"
+        private val decimal = Regex("""[1-9][0-9]?(?:\.[0-9]{1,2})?""")
+
+        fun fromSystem(lines: List<String>): VivoOsVersion? {
+            val values = lines.filter { it.substringBefore('=').trim() == KEY }
+                .map { it.substringAfter('=', "").trim() }.distinct()
+            if (values.isEmpty()) return null
+            val version = values.singleOrNull()
+            layout(version != null && decimal.matches(version),
+                "Preload · invalid or conflicting ro.vivo.os.version in system")
+            return VivoOsVersion(requireNotNull(version))
+        }
+    }
+}
+
 /** Evidence for a single manager in the private, short-lived trial. No host
  * property access, init script execution, service creation or boot state. */
 internal object GuestRegistry {
@@ -37,8 +55,10 @@ internal object GuestRegistry {
         .mapNotNull { loaderPid.matchEntire(it)?.groupValues?.get(1) }
         .singleOrNull()?.takeIf { it.toInt() > 1 } ?: throw LayoutError("Manager process identity unconfirmed")
 
-    fun snapshot(loader: String, received: String, framework: Boolean = false, preload: Boolean = false): ByteArray {
+    fun snapshot(loader: String, received: String, framework: Boolean = false, preload: Boolean = false,
+                 vivo: VivoOsVersion? = null): ByteArray {
         require(!preload || framework)
+        require(vivo == null || preload)
         val pid = managerPid(loader)
         val match = request.matchEntire(received) ?: throw LayoutError("Missing manager readiness request")
         val (sender, key, value) = match.destructured
@@ -55,6 +75,7 @@ internal object GuestRegistry {
             keys["ro.product.cpu.abilist64"] = "arm64-v8a"
         }
         if (preload) {
+            if (vivo != null) keys[VivoOsVersion.KEY] = vivo.value
             // The class/resource trial has no vendor graphics stack. Only
             // the disposable guest sees this headless test configuration.
             keys["ro.zygote.disable_gl_preload"] = "true"
@@ -113,11 +134,15 @@ internal object GuestRegistry {
         return out.array()
     }
 
-    fun verifyRead(result: TrialResult, published: Boolean) {
+    fun verifyRead(result: TrialResult, published: Boolean, vivo: VivoOsVersion? = null) {
+        require(vivo == null || published)
         val expected = if (published) "OD22_READ true" else "OD22_UNSET"
-        layout(result.exit == 0 && !result.configRejected() && result.text.trimEnd() == expected,
+        val lines = result.text.removeSuffix("\n").lines()
+        layout(result.exit == 0 && !result.configRejected() && lines.first() == expected,
             if (published) "Guest Bionic did not read back servicemanager.ready"
             else "Cannot confirm an empty guest property area")
+        val extra = if (vivo == null) emptyList() else listOf("OD38_VIVO_OS " + vivo.value)
+        layout(lines.drop(1) == extra, "Guest Bionic · unexpected or missing Vivo OS version")
     }
 
     fun verifyList(result: TrialResult, live: Boolean, managerFailed: Boolean) {

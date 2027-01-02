@@ -4,6 +4,18 @@
 
 The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). The new `feat/native-runtime` branch is based on [PR #1](https://github.com/winzie-snow/OriginDroid/pull/1) at `29b0ebf6`. It keeps the [PR #2](https://github.com/winzie-snow/OriginDroid/pull/2) research and phone results in [the baseline record](docs/wayondroid-baseline.md). Both prior branches remain separate and unmerged.
 
+## 0.38 · Vivo OS version and font preload
+
+**0.37 phone result.** The Meizu Lucky 08 verified all 370 text files from the PD2309 image. The font configuration consisted of a skipped legacy link and a regular fallback file. The framework tool, Binder ping and ICU en-US script lookup passed. The tool reported an invalid argument in Typeface. During eager preload, Zygote read the original class list. The nested NumberFormatException showed an empty string reaching Float.valueOf from the Typeface static initializer. The earlier unrelated class lookup in the sample does not establish a dependency. The child exited with code zero before Android reported completion or either socket was confirmed.
+
+**Test one numeric property.** The [earlier image check](#015--android-15-arm64-file-test) recorded `ro.vivo.os.version=15.0`. The 0.37 private area omitted it. This is a candidate input to the failing parse. The stack alone cannot identify its source. Only the PD2309 eager trial takes this one key from the verified system build properties after checking the Android 15 release profile. Require an unambiguous short decimal, preserve its spelling and report absence without inventing a value. Do not import a property file or use the OriginOS display number, the Android release or host settings as a substitute.
+
+**Independent checks.** After the live manager request, include the selected key in the private snapshot. A fresh reader using guest libc must return exactly the expected readiness and version markers before the framework probe runs. The Java tool distinguishes empty input, other number format errors and general invalid arguments. The preload report keeps nested causes from the same trace together. Only a separate Zygote run with the original class list, resource access, Android completion, both listeners and successful cleanup can pass the preload test. No init, system_server or app launch.
+
+**Legacy font lookup.** When the source legacy link text equals `font_fallback.xml` or `/system/etc/font_fallback.xml`, use the fixed regular fallback as a candidate for the existing read-only compatibility copy. Require the familyset check, 1 MiB limit, text budget and SHA-256 read-back. Never follow a link or use its text to construct a path. Continue to skip other links and preserve existing regular files.
+
+**Next phone test.** Leave 0.5 installed and keep 12 GB free. Use the separate .test38 APK and the repaired PD2309 ZIP under **Firmware → Run preload test**. Check both `ro.vivo.os.version` lines, font configuration and **Font check**. Review **Preparing guest Zygote** through cleanup, or the first earlier stop. If the same empty input persists with a verified value, identify the initializer's other inputs before adding more guest settings. The 0.38 phone result is pending.
+
 ## 0.37 · Typeface initialization
 
 **0.36 phone result.** The verified PD2309 guest staged 294,719,958 bytes across one font XML, 316 fonts and 53 hyphenation files. All 370 passed SHA-256 read-back. Conscrypt lookup, the framework tool and Java Binder passed. Eager Zygote read and closed the class list. Android reported a start event and an error initializing `android.graphics.Typeface`. The report retained an ExceptionInInitializerError without the underlying cause. The separate missing synthetic class warning does not identify that cause. The early exit code of zero left preload and both listeners unconfirmed.
@@ -14,7 +26,7 @@ The owner approved GPL-3.0 and integrating the ARM64 rootless engine from [Wayon
 
 **Independent checks.** Only the eager trial requests two extra checks from OriginFramework after the Binder ping. Guest ICU must resolve en-US to Latn for a positive script result. The tool also initializes Typeface using the boot class loader. It reports fixed outcomes for caught failures. Zygote starts in a separate process with its own log collection. Its optional font messages identify configuration requests and count warmups. They cannot establish a successful read or prove preload. Reserve space in failure reports for masked nested causes and a short Java method sample. Keep the 0.35 supervisor and Android completion requirements unchanged.
 
-**Next phone test.** Keep 0.5 installed and leave 12 GB free. In the separate .test37 APK, select the repaired PD2309 ZIP under **Firmware** and tap **Run preload test** once. Review **Copy preview** for **Preload** ICU and configuration lines, **Font check** and the section from **Preparing guest Zygote** through the end. Include any nested causes and Java stack sample, or the first earlier stop. The 0.37 phone result is pending.
+**Historical 0.37 steps.** The owner ran **Run preload test** in the separate .test37 APK with the repaired ZIP. See 0.38 for the result.
 
 ## 0.36 · Preload storage
 
@@ -516,7 +528,7 @@ The Meizu runs Android 15 as the host. The guest is still Android 13. Keep the w
 ## Next steps in order
 
 1. Preserve the verified 0.5 Android 13 container. Use an interactive launcher and a successful second start as regression checks.
-2. Check the 0.37 font report, eager preload evidence, both listeners and cleanup before considering a separate fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
+2. Check the 0.38 guest property read-back, font report, eager preload evidence, both listeners and cleanup before considering a separate fork test. Address the first reproducible failure. Compare the generic Android 15 system and candidate vendor offline, including APEX and graphics compatibility.
 3. Test generic Android 15 ARM64 in isolation. Record loader, calls, Binder, init, servicemanager, Zygote, system_server, SurfaceFlinger, boot property, launcher and input.
 4. Use the preview to guide offline reconstruction from a legally obtained full Vivo OTA. Check image hashes and inspect framework, SystemUI, launcher, product, system_ext, vendor services and device hardware dependencies before attempting OriginOS 5. The [engine writes its startup rule](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/src/main/cpp/rootless/rootless_prep.cpp#L501-L504) under `/system/product`. If the images provide a separate `/product`, verify which path guest init actually loads. Keep phone kernel, boot, radio and bootloader images out of the runtime. Compatibility remains unknown.
 5. After that milestone address restart, deletion, multiple containers, storage guarantees, GPU acceleration, up to 120 Hz, keyboard, audio, network and guest APK installation.

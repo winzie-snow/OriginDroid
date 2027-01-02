@@ -182,6 +182,23 @@ class ArtDiagnosticsTest {
         assertTrue(lines.size <= 12 && lines.all { it.length <= 360 })
     }
 
+    @Test fun eagerCauseChainDoesNotJoinUnrelatedStartupAndInitializerExceptions() {
+        val logs = ArtDiagnostics(true, PreloadTrace())
+        logs.send("Caused by: java.lang.ClassNotFoundException: OtherService\n" +
+            " at android.example.Other.method(Other.java:1)", 6)
+        logs.send("Error preloading android.graphics.Typeface.", 6)
+        logs.stderr("Exception in thread \"main\" java.lang.ExceptionInInitializerError\n" +
+            "Caused by: java.lang.NumberFormatException: empty String\n" +
+            " at java.lang.Float.parseFloat(Float.java:23)\n" +
+            " at java.lang.Float.valueOf(Float.java:42)\n" +
+            " at android.graphics.Typeface.<clinit>(Typeface.java:12)\n" +
+            "error: OD38_VIVO_OS PRIVATE")
+        val lines = logs.failure(true)
+        assertTrue(lines.any { "NumberFormatException: empty String" in it })
+        assertTrue(lines.any { "Float.parseFloat → java.lang.Float.valueOf → android.graphics.Typeface.<clinit>" in it })
+        assertFalse(lines.any { "OtherService" in it || "Other.method" in it || "PRIVATE" in it })
+    }
+
     @Test fun lateEagerStderrDoesNotRequireTheSocketOrExposeAnUnrelatedStack() {
         val logs = ArtDiagnostics(true, PreloadTrace())
         logs.stderr("ignored\n".repeat(170) + "Exception in thread \"main\" java.lang.ExceptionInInitializerError\n" +

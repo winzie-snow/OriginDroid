@@ -338,6 +338,8 @@ mke2fs -q -t ext4 -b 4096 -d "$vivo" -F "$dir/vivo.ext4" 16384
 eager="$dir/eager"
 cp -a "$vivo" "$eager"
 system="$eager/system"
+printf '%s\n' 'ro.vivo.os.build.display.id=OriginOS 5' 'ro.vivo.os.version=15.1' \
+    'ro.vivo.os.version.name=PRIVATE' 'sys.boot_completed=1' >> "$system/build.prop"
 crypto="$system/apex/com.android.conscrypt/lib64"
 mkdir -p "$crypto" "$system/fonts" "$system/usr/hyphen-data"
 cp "$dir/javacrypto.elf" "$crypto/libjavacrypto.so"
@@ -368,8 +370,7 @@ for font in LargeA LargeB; do
 done
 mke2fs -q -t ext4 -b 4096 -d "$eager" -F "$dir/eager-large.ext4" 98304
 rm "$system/fonts/LargeA.ttc" "$system/fonts/LargeB.ttc"
-# Exercise a single verified familyset in both directions, keeping links,
-# incompatible roots and existing distinct files out of compatibility copying.
+# Exercise missing names, exact sibling aliases and unrelated links.
 legacy="$system/etc/fonts.xml"
 fallback="$system/etc/font_fallback.xml"
 rm "$fallback"
@@ -380,8 +381,20 @@ mke2fs -q -t ext4 -b 4096 -d "$eager" -F "$dir/eager-fallback.ext4" 16384
 ln -s /outside/private "$legacy"
 mkfs.erofs -zlz4 "$dir/eager-font-link.erofs" "$eager"
 rm "$legacy"
+ln -s font_fallback.xml "$legacy"
+mkfs.erofs -zlz4 "$dir/eager-font-alias.erofs" "$eager"
+rm "$legacy"
+ln -s /system/etc/font_fallback.xml "$legacy"
+mkfs.erofs -zlz4 "$dir/eager-font-absolute.erofs" "$eager"
+rm "$legacy"
+ln -s ../etc/font_fallback.xml "$legacy"
+mkfs.erofs -zlz4 "$dir/eager-font-traversal.erofs" "$eager"
+rm "$legacy"
 printf '<other/>' > "$fallback"
 mkfs.erofs -zlz4 "$dir/eager-font-other.erofs" "$eager"
+ln -s font_fallback.xml "$legacy"
+mkfs.erofs -zlz4 "$dir/eager-font-invalid.erofs" "$eager"
+rm "$legacy"
 printf '<familyset/>' > "$legacy"
 cp "$legacy" "$fallback"
 rm "$system/lib64/libpreload_fixture.so"

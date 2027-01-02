@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test37")
-    assert declares("OriginDroid Test 0.37") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test38")
+    assert declares("OriginDroid Test 0.38") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -44,6 +44,7 @@ with ZipFile(sys.argv[1]) as apk:
                                "/other-services", "/cmdline", "/plat_service_contexts")) for p in entries)
     binder = apk.read("assets/origin-binder")
     assert b"__system_property_get" in binder and b"read-ready" in binder
+    assert b"ro.vivo.os.version" in binder and b"OD38_VIVO_OS" in binder
     assert all(s in binder for s in (b"check-graphics", b"libdl.so", b"dlopen", b"dlsym", b"libandroid.so",
                                      b"AHardwareBuffer_fromHardwareBuffer", b"AHardwareBuffer_toHardwareBuffer",
                                      b"ANativeWindow_fromSurface", b"OD28_GRAPHICS"))
@@ -83,6 +84,7 @@ with ZipFile(sys.argv[1]) as apk:
                                     b"/system/lib64/libandroid.so", b"OD24_MAPPINGS", b"OD24_TRACE", b"android.os.Trace", b"isEnabled",
                                     b"OD24_OK", b"checkService", b"pingBinder", b"com.android.internal.os.ZygoteInit"))
     assert all(s in probe for s in (b"--check-fonts", b"OD37_ICU", b"OD37_TYPEFACE",
+                                    b"EMPTY_NUMBER", b"Ljava/lang/NumberFormatException;",
                                     b"android.icu.util.ULocale", b"addLikelySubtags", b"android.graphics.Typeface"))
     assert b"--check-fonts" not in supervisor
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
@@ -105,6 +107,7 @@ with ZipFile(sys.argv[1]) as apk:
                    b"config.disable_renderscript", b"ro.zygote.disable_gl_preload", b"android.test.base.jar",
                    b"text assets verified", b"text storage short by", b"hyphenation files",
                    b"font compatibility copy", b"Zygote font requests", b"Java stack sample", b"i18n packages",
+                   b"OD38_VIVO_OS", b"ro.vivo.os.version", b"link to font_fallback.xml", b"empty numeric input",
                    b"--check-fonts", b"OD37_ICU", b"OD37_TYPEFACE", b"log.tag.SystemFonts", b"log.tag.Typeface",
                    b"check-conscrypt", b"com_android_conscrypt", b"OD35_CONSCRYPT", b"Conscrypt lookup",
                    b"/apex/com.android.conscrypt/lib64/libjavacrypto.so", b"font_fallback.xml",

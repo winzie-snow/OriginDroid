@@ -87,27 +87,34 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
             // The input is still capped at 64 KiB, and output at ten lines.
             val limit = if (eager && source == "stderr") 1024 else 128
             var inTrace = false
+            var inCauseChain = false
             for (raw in value.lineSequence().take(limit)) {
                 val line = raw.trim().take(4096)
                 if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line ||
                     "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line ||
                     "OD30_" in line || "OD31_" in line || "OD32_" in line || "OD33_" in line ||
-                    "OD34_" in line || "OD35_" in line || "OD37_" in line) continue
+                    "OD34_" in line || "OD35_" in line || "OD37_" in line || "OD38_" in line) continue
                 if (eager) {
                     if (line.startsWith("Caused by: ")) {
                         val cause = sanitize(line)
-                        if (firstCause == null) firstCause = cause
+                        // Do not pair a recovered startup exception from a
+                        // different packet with the final initializer failure.
+                        if (!inCauseChain) firstCause = cause
+                        inCauseChain = true
                         if (cause != lastCause) javaFrames.clear()
                         lastCause = cause
                         inTrace = true
+                        if (!critical.containsMatchIn(line) && !linkerFailure.containsMatchIn(line)) continue
                     } else if ("ExceptionInInitializerError" in line) {
                         inTrace = lastCause == null
+                        inCauseChain = false
                     } else if (inTrace && line.startsWith("at ")) {
                         if (javaFrames.size < 3)
                             javaFrame.find(line)?.groupValues?.get(1)?.let { javaFrames += sanitize(it) }
                         continue
-                    } else if (line.isNotEmpty()) {
+                    } else if (!line.startsWith("... ")) {
                         inTrace = false
+                        inCauseChain = false
                     }
                 }
                 if (frameLine.containsMatchIn(line)) {

@@ -40,6 +40,8 @@ public final class OriginFramework {
         if (error instanceof IOException) return "IO";
         if (error instanceof SecurityException) return "SECURITY";
         if (error instanceof NullPointerException) return "NULL";
+        if (error instanceof NumberFormatException)
+            return "empty String".equals(error.getMessage()) ? "EMPTY_NUMBER" : "NUMBER";
         if (error instanceof IllegalArgumentException) return "ARGUMENT";
         return "ERROR";
     }

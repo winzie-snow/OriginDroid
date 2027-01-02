@@ -288,6 +288,13 @@ int main(int argc, char **argv) {
         if (!n) puts("OD22_UNSET");
         else if (n == 4 && !strcmp(value, "true")) printf("OD22_READ %s\n", value);
         else return 33;
+        // The guest starts empty. Only the PD2309 preload profile adds this key.
+        // Emit at most five decimal characters for an exact match by the caller.
+        n = __system_property_get("ro.vivo.os.version", value);
+        if (n) {
+            if (n < 1 || n > 5 || strspn(value, "0123456789.") != (size_t)n) return 33;
+            printf("OD38_VIVO_OS %s\n", value);
+        }
         return 0;
     }
 #endif

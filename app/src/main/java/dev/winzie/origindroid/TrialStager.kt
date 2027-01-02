@@ -24,6 +24,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
     private val root = File(work, "rootless/rootfs")
     private val reader = ApexReader(work, true, progress)
     private val budget = TrialBudget()
+    private var vivoVersion: VivoOsVersion? = null
     private fun output(path: String) = File(root, path.removePrefix("/"))
 
     private fun write(path: String, size: Long, allowance: TrialBudget = budget,
@@ -327,8 +328,11 @@ internal class TrialStager(private val work: File, private val report: MutableLi
         return targets
     }
 
-    fun publishReady(loader: String, received: String, framework: Boolean = false, preload: Boolean = false) {
-        writeBytes("/dev/__properties__", GuestRegistry.snapshot(loader, received, framework, preload))
+    fun publishReady(loader: String, received: String, framework: Boolean = false,
+                     preload: Boolean = false): VivoOsVersion? {
+        val vivo = if (preload) vivoVersion else null
+        writeBytes("/dev/__properties__", GuestRegistry.snapshot(loader, received, framework, preload, vivo))
+        return vivo
     }
 
     // A bootstrap executable must use the corresponding files from the
@@ -540,29 +544,32 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 val file = tree.find(base + path) ?: return
                 if (file.regular && file.size > 0) assets[path] = file.size
             }
-            // Some builds ship just one of Android 15's familyset files.
-            // Keep both originals when present. Never replace an existing
-            // entry (including a link), or derive a source path from XML.
+            // Never use link or XML text to form a path. Recognize only
+            // the legacy name pointing at the fixed, regular fallback file.
             val configs = listOf(PreloadInputs.LEGACY, PreloadInputs.FALLBACK)
             val inputs = configs.associateWith { tree.find(base + it) }
             for (path in configs) asset(path)
+            val alias = PreloadInputs.FALLBACK in assets && inputs[PreloadInputs.LEGACY]?.let {
+                it.symlink && tree.linkText(it) in setOf("font_fallback.xml", "/system/etc/font_fallback.xml")
+            } == true
             report += "Preload · font config · " + configs.joinToString(" · ") { path ->
                 val node = inputs[path]
                 val state = when {
                     node == null -> "absent"
                     path in assets -> "${node.size} bytes"
+                    path == PreloadInputs.LEGACY && alias -> "link to font_fallback.xml"
                     node.symlink -> "link skipped"
                     else -> "unusable"
                 }
                 "${path.substringAfterLast('/')} $state"
             }
             val original = configs.singleOrNull { it in assets }
-            val missing = configs.singleOrNull { inputs[it] == null }
-            val alternate = if (original != null && missing != null && assets.getValue(original) <= 1048576L) {
+            val destination = if (alias) PreloadInputs.LEGACY else configs.singleOrNull { inputs[it] == null }
+            val alternate = if (original != null && destination != null && assets.getValue(original) <= 1048576L) {
                 val header = tree.prefix(requireNotNull(inputs[original]), 16384)
                 if (header != null && PreloadInputs.familySetPrefix(header)) {
-                    assets[missing] = assets.getValue(original)
-                    missing to original
+                    assets[destination] = assets.getValue(original)
+                    destination to original
                 } else null
             } else null
             fun select(dir: String, match: Regex) {
@@ -734,7 +741,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 report += "Vivo runtime · dependencies checked · ${libraries.size - before} new libraries"
             }
             var imports: Set<String>? = null
-            val jars = bootJars { key, image, prefix, paths ->
+            val jars = bootJars(preload && zygoteSource == TrialSource.X100) { key, image, prefix, paths ->
                 if (key == ConnectivityJni.APEX)
                     imports = connectivity(image, prefix, paths, privateLibraries, ::enqueue)
                 if (key == STATS_APEX && StatsJni.JAR in paths) {
@@ -777,11 +784,14 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             return jars
         }
 
-        private fun bootJars(stageJni: (String, ImageTree, String, List<String>) -> Unit): List<String> {
+        private fun bootJars(vivoPreload: Boolean,
+                             stageJni: (String, ImageTree, String, List<String>) -> Unit): List<String> {
             val props = listOf("build.prop", "etc/build.prop").flatMap { path ->
                 val file = tree.find(base + path)
-                if (file?.regular == true) tree.prefix(file, 262144)?.toString(Charsets.UTF_8)?.lines().orEmpty()
-                else emptyList()
+                if (file?.regular != true) return@flatMap emptyList()
+                // A truncated property could turn a malformed value into a valid number.
+                if (vivoPreload) layout(file.size <= 262144, "Preload · system properties too large")
+                tree.prefix(file, 262144)?.toString(Charsets.UTF_8)?.lines().orEmpty()
             }.map { it.trim() }
             fun confirmed(key: String, value: String) =
                 "ro.build.version.$key=$value" in props || "ro.system.build.version.$key=$value" in props
@@ -789,6 +799,9 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 (confirmed("codename", "REL") || confirmed("all_codenames", "REL")),
                 "Cannot confirm release Android 15 for the framework profile")
             report += "Guest profile · verified Android 15 release · ARM64-only test"
+            vivoVersion = if (vivoPreload) VivoOsVersion.fromSystem(props) else null
+            if (vivoPreload) report += "Preload · system ro.vivo.os.version · " +
+                (vivoVersion?.value ?: "absent, no substitute")
             val parts = linkedMapOf<String, List<String>>()
             fun fragment(key: String, image: ImageTree, prefix: String) {
                 val node = image.find(prefix + FrameworkTrial.fragment) ?: return

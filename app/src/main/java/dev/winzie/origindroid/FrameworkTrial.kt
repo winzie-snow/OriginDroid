@@ -272,6 +272,8 @@ internal object FrameworkTrial {
             "IO" -> "I/O error"
             "SECURITY" -> "access denied"
             "NULL" -> "null pointer"
+            "EMPTY_NUMBER" -> "empty numeric input"
+            "NUMBER" -> "invalid numeric input"
             "ARGUMENT" -> "invalid argument"
             "ERROR" -> "initialization failed"
             else -> null

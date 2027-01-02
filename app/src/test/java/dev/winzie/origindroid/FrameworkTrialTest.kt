@@ -88,6 +88,8 @@ class FrameworkTrialTest {
         assertTrue(checked(probes, false).startsWith("Framework test passed"))
         assertTrue(checked("OD37_ICU RESOURCE\nOD37_TYPEFACE CLASS\n")
             .contains("ICU missing resource · Typeface missing class"))
+        assertTrue(checked("OD37_ICU OK\nOD37_TYPEFACE EMPTY_NUMBER\n").endsWith("Typeface empty numeric input"))
+        assertTrue(checked("OD37_ICU OK\nOD37_TYPEFACE NUMBER\n").endsWith("Typeface invalid numeric input"))
         for (bad in listOf("", probes + probes, "OD37_TYPEFACE OK\nOD37_ICU OK\n",
             probes.replace("ICU OK", "ICU /data/PRIVATE"), probes.replace("TYPEFACE OK", "TYPEFACE SCRIPT")))
             assertEquals("Font check · guest tool results unconfirmed", checked(bad))
@@ -286,6 +288,15 @@ class FrameworkTrialTest {
         assertNull(read("sys.boot_completed", eager))
         assertEquals("true", read("servicemanager.ready", eager))
         assertEquals("arm64-v8a", read("ro.product.cpu.abilist64", eager))
+        val version = requireNotNull(VivoOsVersion.fromSystem(listOf("ro.vivo.os.version=15.1")))
+        val vivo = GuestRegistry.snapshot(pid, msg, true, true, version)
+        assertEquals("15.1", read("ro.vivo.os.version", vivo))
+        assertEquals("true", read("servicemanager.ready", vivo))
+        assertEquals("I", read("log.tag.Typeface", vivo))
+        assertNull(read("ro.vivo.os.version", eager))
+        assertNull(read("ro.vivo.os.version", normal))
+        assertNull(read("sys.boot_completed", vivo))
+        assertThrows(IllegalArgumentException::class.java) { GuestRegistry.snapshot(pid, msg, true, false, version) }
         for (key in listOf("ro.zygote.disable_gl_preload", "config.disable_renderscript",
             "log.tag.Zygote", "log.tag.Resources", "log.tag.Typeface", "log.tag.SystemFonts")) {
             assertNull(read(key))
@@ -460,8 +471,15 @@ class FrameworkTrialTest {
 
     @Test fun eagerInputsStayReadOnlyAndOutsideTheBootClassPath() {
         for (image in listOf("eager.erofs", "eager.ext4")) {
-            withFramework(image) { framework, root, lines, _ ->
+            withFramework(image) { framework, root, lines, stager ->
                 val active = framework.prepare(TrialSource.X100, preload = true)
+                val version = stager.publishReady("OD22_MANAGER 120\n",
+                    "OD22_LISTEN\nOD22_SET 120 servicemanager.ready=true\n", true, true)
+                assertEquals("15.1", version?.value)
+                assertTrue("Preload · system ro.vivo.os.version · 15.1" in lines)
+                val props = File(root, "dev/__properties__").readText(Charsets.ISO_8859_1)
+                assertTrue("ro.vivo.os.version\u0000" in props && "15.1\u0000" in props)
+                assertFalse("sys.boot_completed" in props || "PRIVATE" in props || "OriginOS" in props)
                 assertTrue(ConscryptJni.JAR in active && StatsJni.JAR in active && ConnectivityJni.T_JAR in active)
                 assertFalse(active.any { "android.test.base" in it || "androidx.window" in it })
                 val config = File(root, "$APP_CONFIG/ld.config.txt").readText()
@@ -492,14 +510,27 @@ class FrameworkTrialTest {
         }
     }
 
-    @Test fun singleGuestFamilySetCanSupplyEitherMissingLookupWithSeparateReadOnlyCopies() {
+    @Test fun aospPreloadCannotImportVivoPropertiesEvenIfTheyArePresent() {
+        withFramework("eager.erofs") { framework, root, lines, stager ->
+            framework.prepare(TrialSource.AOSP, preload = true)
+            assertNull(stager.publishReady("OD22_MANAGER 120\n",
+                "OD22_LISTEN\nOD22_SET 120 servicemanager.ready=true\n", true, true))
+            assertFalse(lines.any { "ro.vivo.os.version" in it })
+            assertFalse("ro.vivo.os.version" in File(root, "dev/__properties__").readText(Charsets.ISO_8859_1))
+        }
+    }
+
+    @Test fun singleGuestFamilySetCanSupplyMissingNamesAndExactLegacyAliasesWithSeparateReadOnlyCopies() {
         for ((image, missing) in listOf("eager-legacy.erofs" to PreloadInputs.FALLBACK,
-            "eager-fallback.ext4" to PreloadInputs.LEGACY)) {
+            "eager-fallback.ext4" to PreloadInputs.LEGACY, "eager-font-alias.erofs" to PreloadInputs.LEGACY,
+            "eager-font-absolute.erofs" to PreloadInputs.LEGACY)) {
             withFramework(image) { framework, root, lines, _ ->
                 framework.prepare(TrialSource.X100, preload = true)
                 val legacy = File(root, "system/${PreloadInputs.LEGACY}")
                 val fallback = File(root, "system/${PreloadInputs.FALLBACK}")
                 assertTrue(lines.any { "font compatibility copy · /system/$missing from " in it })
+                if ("eager-font" in image) assertTrue(lines.any { "fonts.xml link to font_fallback.xml" in it })
+                assertFalse(Files.isSymbolicLink(legacy.toPath()))
                 assertTrue(lines.any { "font configs ×2 (${legacy.length() * 2} bytes)" in it })
                 assertTrue(legacy.readText().contains("<!-- fixture -->"))
                 assertArrayEquals(legacy.readBytes(), fallback.readBytes())
@@ -510,8 +541,9 @@ class FrameworkTrialTest {
         }
     }
 
-    @Test fun neverReplaceALinkOrDuplicateAnUnknownFontFormat() {
-        for (image in listOf("eager-font-link.erofs", "eager-font-other.erofs")) {
+    @Test fun neverTrustOtherLinksOrDuplicateAnUnknownFontFormat() {
+        for (image in listOf("eager-font-link.erofs", "eager-font-other.erofs",
+            "eager-font-traversal.erofs", "eager-font-invalid.erofs")) {
             withFramework(image) { framework, root, lines, _ ->
                 framework.prepare(TrialSource.X100, preload = true)
                 assertFalse(Files.exists(File(root, "system/etc/fonts.xml").toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))

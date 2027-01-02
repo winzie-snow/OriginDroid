@@ -290,11 +290,11 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         report += "Private Binder · two guest processes · fresh reply verified · both exited 0"
     }
 
-    private fun Session.readReady(published: Boolean) {
+    private fun Session.readReady(published: Boolean, vivo: VivoOsVersion? = null) {
         start(BinderStep.READ).use { reader ->
             waitFor("Reading the guest property area") { !reader.process.isAlive }
             checked(reader.step, reader.result())
-            GuestRegistry.verifyRead(reader.result(), published)
+            GuestRegistry.verifyRead(reader.result(), published, vivo)
         }
     }
 
@@ -413,7 +413,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         }
     }
 
-    fun manager(linker: ManagerLinker, publish: (String, String) -> Unit,
+    fun manager(linker: ManagerLinker, publish: (String, String) -> VivoOsVersion?,
                 jars: List<String> = emptyList(), targets: List<String> = emptyList(),
                 prepareZygote: (() -> Unit)? = null, prepareClient: () -> Unit) {
         require(jars.isNotEmpty() || targets.isEmpty())
@@ -447,13 +447,15 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                             }
                             val received = receiver.result()
                             checked(receiver.step, received)
-                            publish(prefix(server.err), received.text)
+                            val vivo = publish(prefix(server.err), received.text)
                             report += "servicemanager · guest UID 1000 · host app identity unchanged"
                             report += "Guest readiness property · request verified from live manager"
-                            readReady(true)
+                            readReady(true, vivo)
                             server.requireLive()
                             driver.requireLive()
                             report += "Guest Bionic · servicemanager.ready=true read back"
+                            if (vivo != null)
+                                report += "Guest Bionic · ro.vivo.os.version=" + vivo.value + " read back"
                             policy.requireLive()
                             RegistryPolicy.verify(prefix(server.err), prefix(policy.out), complete = false)
                             report += "Guest policy · manager add verified"
