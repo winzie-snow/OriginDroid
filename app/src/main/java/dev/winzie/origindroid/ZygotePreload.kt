@@ -12,14 +12,13 @@ internal object PreloadInputs {
     const val HEAP_KEY = "dalvik.vm.heapsize"
     const val HEAP_MIB = 256
     const val HEAP_SIZE = "${HEAP_MIB}m"
-    const val MEDIA = "libmedia_jni.so"
-    const val MEDIA_PATH = "/system/lib64/$MEDIA"
     const val LEGACY = "etc/fonts.xml"
     const val FALLBACK = "etc/font_fallback.xml"
     val systemJars = listOf("android.hidl.base-V1.0-java.jar", "android.hidl.manager-V1.0-java.jar",
         "android.test.base.jar", "org.apache.http.legacy.jar")
     val windowJars = listOf("androidx.window.extensions.jar", "androidx.window.sidecar.jar")
-    val libraries = setOf("libjnigraphics.so", ConscryptJni.LIB, MEDIA)
+    val platform = GuestLookup.entries.mapNotNull { it.platform }
+    val libraries = setOf("libjnigraphics.so", ConscryptJni.LIB) + platform.map { it.library }
     val font = Regex("""[A-Za-z0-9][A-Za-z0-9+_.-]{0,123}\.(ttf|ttc|otf|otc)""", RegexOption.IGNORE_CASE)
     val dictionary = Regex("""hyph-[A-Za-z0-9_-]{1,48}\.hyb""")
     private val binaryName = Regex("""[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*""")
@@ -93,6 +92,29 @@ internal class PreloadTrace {
     private var fontWarmups = 0
     private var fontError: String? = null
 
+    // Only summarize the exception attached to this SystemFonts message.
+    // Unknown paths are reduced to a location, never echoed or opened.
+    private fun fontFailure(message: String): String {
+        val failure = "open or read failed"
+        val file = fontOpen.find(message)
+        val code = file?.groupValues?.get(2) ?: fontErrno.find(message)?.groupValues?.get(1)
+            ?: return failure
+        val path = when (val name = file?.groupValues?.get(1)) {
+            "/system/${PreloadInputs.LEGACY}" -> "fonts.xml"
+            "/system/${PreloadInputs.FALLBACK}" -> "font_fallback.xml"
+            "/product/etc/fonts_customization.xml" -> "product fonts_customization.xml"
+            null -> "path unconfirmed"
+            else -> when {
+                name.startsWith("/system/etc/") -> "other system config"
+                name.startsWith("/system_ext/etc/") -> "system_ext config"
+                name.startsWith("/product/etc/") -> "product config"
+                name.startsWith("/system/fonts/") -> "system font"
+                else -> "other path"
+            }
+        }
+        return "$failure · $path · $code"
+    }
+
     // Android 15 ZygoteInit writes two EventLog LONG values around preload().
     // The transport header is 11 bytes, followed by a tag, type and uptime.
     private fun event(data: ByteArray, count: Int) {
@@ -130,7 +152,10 @@ internal class PreloadTrace {
                 when (text) {
                     "Loading font config from /system/${PreloadInputs.LEGACY}" -> fontConfigs += "fonts.xml"
                     "Loading font config from /system/${PreloadInputs.FALLBACK}" -> fontConfigs += "font_fallback.xml"
-                    "Failed to open/read system font configurations." -> fontError = "open or read failed"
+                    "Failed to open/read system font configurations." -> {
+                        val message = String(data, end + 1, minOf(2048, count - end - 2), Charsets.UTF_8)
+                        fontError = fontFailure(message)
+                    }
                     "Failed to parse the system font configuration." -> fontError = "XML parse failed"
                 }
             }
@@ -198,6 +223,9 @@ internal class PreloadTrace {
     }
 
     private companion object {
+        const val FILE_ERRNO = "(ENOENT|EACCES|EPERM|EIO|EISDIR|ENOTDIR|ELOOP|EMFILE|ENFILE)"
+        val fontOpen = Regex("""java\.io\.FileNotFoundException: ([^:\r\n]{1,192}): open failed: $FILE_ERRNO\b""")
+        val fontErrno = Regex("""\b(?:open|read) failed: $FILE_ERRNO\b""")
         val sequence = Regex(""" <[0-9]{1,6}>$""")
         val missingLibrary = Regex("""dlopen failed: library "(lib[A-Za-z0-9_+-]{1,60}\.so)" not found\b""")
         val totals = Regex("""\.\.\.preloaded ([0-9]{1,6}) (classes|resources) in [0-9]{1,7}ms\.""")

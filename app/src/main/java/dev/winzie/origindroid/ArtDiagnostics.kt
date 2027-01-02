@@ -95,7 +95,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
                     "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line ||
                     "OD30_" in line || "OD31_" in line || "OD32_" in line || "OD33_" in line ||
                     "OD34_" in line || "OD35_" in line || "OD37_" in line || "OD38_" in line ||
-                    "OD39_" in line) continue
+                    "OD39_" in line || "OD40_" in line) continue
                 if (eager) {
                     if (line.startsWith("Exception in thread \"main\" java.lang.OutOfMemoryError:")) {
                         // This is a new uncaught error. A caught font I/O

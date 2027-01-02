@@ -4,20 +4,20 @@ OriginDroid is an experimental ARM64 Android app. The goal is to run Vivo Origin
 
 It runs guest ARM64 instructions directly on the host CPU, inside the ordinary app UID, sharing the phone kernel. It includes the rootless engine from [Wayondroid 99f64b1](https://github.com/yoro1836/wayondroid/tree/99f64b19a62500f03ee3b82175fe06ebcf54299c). There is no guest kernel, ramdisk, CPU translation, hypervisor, streaming, root request or external companion app.
 
-## Test Android 15 Zygote preload in OriginDroid Test 0.39
+## Test Android 15 Zygote preload in OriginDroid Test 0.40
 
 **0.34 passed the Zygote listener test on the Meizu Lucky 08.** The PD2309 guest loaded its Vivo runtime and passed the Android 15 framework checks. Both private Zygote sockets listened for one second with preload deferred. The supervisor stopped and reaped the child, the registry stopped and temporary files were removed. Only the 0.5 Android 13 guest has reached a usable home screen.
 
-**0.38 initialized Typeface.** The guest read back the Vivo OS version, and the framework tool passed its ICU and Typeface checks. Eager Zygote progressed into the media classes. Android reported a missing `libmedia_jni.so` and a font configuration read error. The main thread ran out of Java heap during preload. Neither listener was confirmed in this run.
+**0.39 reached RtpStream on the phone.** The framework tool reported a 256 MiB Java heap limit, loaded Typeface and passed the Binder test. The media JNI lookup succeeded. Zygote reported seven native load warnings across three missing libraries and stopped while initializing `android.net.rtp.RtpStream`. SystemFonts also reported a read error. Android did not confirm preload completion or either listener.
 
-**0.39 tests a 256 MiB Java heap limit in the private guest.** The test checks the property through guest Bionic and reports the framework tool's actual Java heap limit. It stages the media JNI library with its dependencies and checks the origin of its JNI entry point. On PD2309, when the legacy font name is a link, the test ignores its target and supplies a separate, read-only copy of the verified fallback configuration if the format is recognized. The original class list remains intact. **Run Zygote test** keeps the lazy path.
+**0.40 tests all three missing libraries.** Eager preload stages `libsoundpool.so`, `libaudioeffect_jni.so` and `librtp_jni.so` from the verified guest system with their dependencies. A native probe checks each library's mapping and JNI entry point. In a separate process the framework tool tries to initialize the three classes and read both font configuration files. Zygote still uses the original class list. **Run Zygote test** keeps the lazy path.
 
-1. Install **OriginDroid Test 0.39** alongside the previous builds. Keep 0.5 installed and leave 12 GB free. No uninstall, .vrom import, network access or new firmware download is needed.
+1. Install **OriginDroid Test 0.40** alongside the previous builds. Keep 0.5 installed and leave 12 GB free. No uninstall, .vrom import, network access or new firmware download is needed.
 2. In **Firmware → Choose firmware file**, select the repaired **OriginDroid-PD2309-…zip** in **Downloads/OriginDroid**. Selecting it only previews the file.
 3. Tap **Run preload test** once and keep the app open. It repeats the framework and Java Binder checks first. The original ZIP stays unchanged.
-4. Tap **Copy preview** and review the report before sharing. Include **Media JNI lookup**, the **dalvik.vm.heapsize** and **Java heap limit** lines, **Preload · font config**, **Font check**, and the section from **Preparing guest Zygote** to the end, including any **Caused by** and **Java stack sample** lines. If preparation stops earlier, include the first failure and its diagnostics.
+4. Tap **Copy preview** and review the report before sharing. Include the **SoundPool JNI lookup**, **AudioEffect JNI lookup**, **RTP JNI lookup**, **Font files** and **Media classes** lines, then the section from **Preparing guest Zygote** to the end. If preparation stops earlier, include the first failure and its diagnostics.
 
-**Zygote preload test passed** requires the supervisor to observe the class list read and close, the framework resource APK open, both private sockets listening for one second and the child stopped and reaped. Android must also report preload completion. This confirms the startup phase returned. Android can skip individual classes, so look for any class warnings. Check for **Registry test passed** and **Temporary test files removed** too. No commands go to Zygote. No Android init, system_server, app launch or launcher is requested. See the [test notes](HANDOFF.md#039--eager-heap-and-media-jni).
+**Zygote preload test passed** requires the supervisor to observe the class list read and close, the framework resource APK open, both private sockets listening for one second and the child stopped and reaped. Android must also report preload completion. This confirms the startup phase returned. Android can skip individual classes, so look for any class warnings. Check for **Registry test passed** and **Temporary test files removed** too. No commands go to Zygote. No Android init, system_server, app launch or launcher is requested. See the [test notes](HANDOFF.md#040--audio-and-rtp-preload).
 
 **Run framework test** still ends after the tool and registry checks. **Run Binder test**, **Run ART test** and **Run ARM64 test** remain available independently. All six tests also accept the original ARM64 AOSP ZIP ending in **61d23231.zip** from [Google's Android 15 QPR2 list](https://developer.android.com/topic/generic-system-image/releases). Use a lawfully obtained copy under its terms. The app checks the complete archive before preparing system.img. Raw images support inspection only.
 
@@ -34,7 +34,7 @@ The repair build excludes the guest engine. The ordinary guest build has no inte
 
 ## Try it on the phone
 
-1. Keep the original .vrom and any reports outside app storage. The 0.39 debug build installs as **OriginDroid Test 0.39** alongside earlier builds. Keep 0.5 for the existing guest. For the X100 inventory, skip the container steps. A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
+1. Keep the original .vrom and any reports outside app storage. The 0.40 debug build installs as **OriginDroid Test 0.40** alongside earlier builds. Keep 0.5 for the existing guest. For the X100 inventory, skip the container steps. A successful [ARM64 build](https://github.com/winzie-snow/OriginDroid/actions/workflows/android.yml) provides it in the `OriginDroid-native` artifact with the corresponding source ZIP.
 2. Open **OriginDroid → Containers → Import .vrom → Choose .vrom**. Pick your trusted `Waydroid-13-arm64-only.vrom` from Downloads. Import creates one private container and leaves the original alone. Allow roughly 12 GB free for import, extraction and guest data.
 3. Tap **Start** and stay in the app. Initial extraction and compilation can take several minutes. The guest init timeout is 15 minutes after preparation. The animation and the Android completion signal are separate from a usable home screen.
 4. If Zygote aborts, wait about 10 seconds for the extra sample. Tap **Share logs**, review the text, then tap **Share logs** to choose a destination. The latest report is available from Containers after the guest stops. Share it before the next Start replaces it.
@@ -42,7 +42,7 @@ The repair build excludes the guest engine. The ordinary guest build has no inte
 
 The guest shares the app's permissions. Use a trusted, non-sensitive test image. Checksums from the archive detect accidental corruption. They do not authenticate its publisher. The log filter is best effort. Review reports privately before sharing. No automatic uploads or network permission are needed.
 
-The 0.5 runtime uses `dev.winzie.origindroid.runtime`. The 0.39 test APK uses `dev.winzie.origindroid.runtime.test39` with separate storage. Each is self-contained. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
+The 0.5 runtime uses `dev.winzie.origindroid.runtime`. The 0.40 test APK uses `dev.winzie.origindroid.runtime.test40` with separate storage. Each is self-contained. CI signs debug builds with temporary keys. Preserve your source file and logs before changing builds. Clearing app storage or uninstalling removes the app's private container.
 
 ## Supported input
 
@@ -50,7 +50,7 @@ A no-ramdisk Waydroid ZIP with exactly `manifest.json`, raw ext `system.img` and
 
 ## Other offline OTA checks
 
-Open **OriginDroid Test 0.39 → Firmware → Choose firmware file** on the original local ZIP or payload.bin. **Copy preview** copies the displayed details without the file or its location. Review before sharing. No guest import or Start is needed. Keep the working Android 13 install. Uninstalling to change signing keys erases its private container.
+Open **OriginDroid Test 0.40 → Firmware → Choose firmware file** on the original local ZIP or payload.bin. **Copy preview** copies the displayed details without the file or its location. Review before sharing. No guest import or Start is needed. Keep the working Android 13 install. Uninstalling to change signing keys erases its private container.
 
 **X100 test.** Look under **vendor** for **Vendor check** at block 196608. The preview compares two complete reads of the operation with its declared hash. If both match it tries decoding in isolation. This diagnostic is for the original damaged file. Skip it for the repaired copy.
 

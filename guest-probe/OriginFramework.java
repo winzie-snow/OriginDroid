@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import java.io.BufferedReader;
+import java.io.FileInputStream;
 import java.io.FileReader;
 import java.io.IOException;
 
@@ -30,7 +31,7 @@ public final class OriginFramework {
 
     // Diagnostic only. This VM exits before the supervisor starts Zygote.
     // Keep the guest exception text and any paths out of the marker stream.
-    private static String fontError(Throwable error) {
+    private static String probeError(Throwable error) {
         for (int i = 0; i < 8 && error.getCause() != null; ++i) error = error.getCause();
         if (error instanceof Error && !(error instanceof LinkageError)) throw (Error) error;
         if (error instanceof java.util.MissingResourceException) return "RESOURCE";
@@ -46,8 +47,37 @@ public final class OriginFramework {
         return "ERROR";
     }
 
-    private static void checkFonts() {
+    // Read the two guest paths independently. Never parse the XML here or
+    // accept a file name from the command line. Count only complete reads.
+    private static String fontFile(String path) {
+        try (FileInputStream input = new FileInputStream(path)) {
+            int total = 0;
+            byte[] block = new byte[4096];
+            while (true) {
+                int n = input.read(block);
+                if (n < 0) return Integer.toString(total);
+                if (n == 0) return "IO";
+                total += n;
+                if (total > 1048576) return "LIMIT";
+            }
+        } catch (IOException | SecurityException error) {
+            return error instanceof SecurityException ? "SECURITY" : "IO";
+        }
+    }
+
+    private static String initialize(String name) {
+        try {
+            Class.forName(name, true, null);
+            return "OK";
+        } catch (ClassNotFoundException | RuntimeException | LinkageError error) {
+            return probeError(error);
+        }
+    }
+
+    private static void checkPreload() {
         mark("OD39_HEAP_MAX " + Runtime.getRuntime().maxMemory());
+        mark("OD40_FONT_XML " + fontFile("/system/etc/fonts.xml") + " " +
+                fontFile("/system/etc/font_fallback.xml"));
         try {
             Class<?> locale = Class.forName("android.icu.util.ULocale", true, null);
             Object en = locale.getMethod("forLanguageTag", String.class).invoke(null, "en-US");
@@ -55,19 +85,19 @@ public final class OriginFramework {
             Object script = locale.getMethod("getScript").invoke(full);
             mark("Latn".equals(script) ? "OD37_ICU OK" : "OD37_ICU SCRIPT");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            mark("OD37_ICU " + fontError(error));
+            mark("OD37_ICU " + probeError(error));
         }
-        try {
-            Class.forName("android.graphics.Typeface", true, null);
-            mark("OD37_TYPEFACE OK");
-        } catch (ClassNotFoundException | RuntimeException | LinkageError error) {
-            mark("OD37_TYPEFACE " + fontError(error));
-        }
+        mark("OD37_TYPEFACE " + initialize("android.graphics.Typeface"));
+        // Exercise the boot classes in the disposable tool VM. Never construct
+        // an audio object, play a sound or create an RTP stream.
+        mark("OD40_CLASSES " + initialize("android.media.SoundPool") + " " +
+                initialize("android.media.audiofx.AudioEffect") + " " +
+                initialize("android.net.rtp.RtpStream"));
     }
 
     public static void main(String[] args) throws Exception {
-        boolean fonts = args.length == 2 && "--check-fonts".equals(args[1]);
-        if ((!fonts && args.length != 1) || !args[0].matches("[0-9a-f]{32}")) throw new IllegalArgumentException();
+        boolean preload = args.length == 2 && "--check-preload".equals(args[1]);
+        if ((!preload && args.length != 1) || !args[0].matches("[0-9a-f]{32}")) throw new IllegalArgumentException();
         mark("OD24_ENTER");
         checkMaps();
         mark("OD24_MAPPINGS");
@@ -101,7 +131,7 @@ public final class OriginFramework {
             throw new IllegalStateException("Missing manager reply");
         Object descriptor = binder.getMethod("getInterfaceDescriptor").invoke(remote);
         if (!"android.os.IServiceManager".equals(descriptor)) throw new IllegalStateException("Wrong manager");
-        if (fonts) checkFonts();
+        if (preload) checkPreload();
         mark("OD24_OK " + new StringBuilder(result).reverse().toString() + " " + descriptor);
     }
 }

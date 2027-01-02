@@ -8,12 +8,21 @@ internal const val APP_PROCESS = "/system/bin/app_process64"
 internal const val APP_CONFIG = "framework-linkerconfig"
 internal const val FRAMEWORK = "/system/framework/framework.jar"
 
-internal enum class GuestLookup(val mode: String, val label: String) {
+// Platform libraries loaded from Java class initializers during eager preload.
+// Use the same fixed names for staging and for checking each lookup result.
+internal class PlatformJni(val path: String, val marker: String) {
+    val library = path.substringAfterLast('/')
+}
+
+internal enum class GuestLookup(val mode: String, val label: String, val platform: PlatformJni? = null) {
     GRAPHICS("check-graphics", "Graphics lookup"),
     CONNECTIVITY("check-connectivity", "Connectivity lookup"),
     STATSD("check-statsd", "StatsD lookup"),
     CONSCRYPT("check-conscrypt", "Conscrypt lookup"),
-    MEDIA("check-media-jni", "Media JNI lookup"),
+    MEDIA("check-media-jni", "Media JNI lookup", PlatformJni("/system/lib64/libmedia_jni.so", "OD39_MEDIA")),
+    SOUNDPOOL("check-soundpool", "SoundPool JNI lookup", PlatformJni("/system/lib64/libsoundpool.so", "OD40_SOUNDPOOL")),
+    EFFECT("check-audioeffect-jni", "AudioEffect JNI lookup", PlatformJni("/system/lib64/libaudioeffect_jni.so", "OD40_EFFECT")),
+    RTP("check-rtp-jni", "RTP JNI lookup", PlatformJni("/system/lib64/librtp_jni.so", "OD40_RTP")),
     VIVO("check-vivo-runtime", "Vivo runtime lookup"),
     ART_PLUGIN("check-art-plugin", "ART plugin lookup")
 }
@@ -158,9 +167,10 @@ internal object FrameworkTrial {
             "Missing or unexpected ART plugin origins")
     }
 
-    fun verifyMedia(result: TrialResult): String {
+    fun verifyPlatformJni(lookup: GuestLookup, result: TrialResult): String {
+        val spec = requireNotNull(lookup.platform)
         layout(!result.configRejected(), "Guest linker configuration rejected")
-        val lib = PreloadInputs.MEDIA
+        val lib = spec.library
         val error = when (result.exit) {
             51 -> "Cannot open $lib · ${result.hint()}"
             52 -> "No unique mapping for $lib"
@@ -169,7 +179,7 @@ internal object FrameworkTrial {
         }
         layout(result.exit == 0, error)
         val markers = result.text.lineSequence().filter { it.startsWith("OD") }
-        layout(markers.singleOrNull() == "OD39_MEDIA JNI ${PreloadInputs.MEDIA_PATH}",
+        layout(markers.singleOrNull() == "${spec.marker} JNI ${spec.path}",
             "Missing or unexpected $lib mapping evidence")
         return "$lib opened · guest mapping and JNI_OnLoad confirmed"
     }
@@ -217,11 +227,11 @@ internal object FrameworkTrial {
 
     // No zygote flags, init scripts, user commands or shell.
     fun command(tool: File, guest: TrialRoot, session: File? = null, jars: List<String> = emptyList(),
-                nonce: String = "", checkFonts: Boolean = false): ProcessBuilder {
+                nonce: String = "", checkPreload: Boolean = false): ProcessBuilder {
         val args = launcher(tool, guest)
         val cp = jars.joinToString(":")
         if (session == null) {
-            require(nonce.isEmpty() && jars.isEmpty() && !checkFonts)
+            require(nonce.isEmpty() && jars.isEmpty() && !checkPreload)
             args += listOf("--", LINKER, "--list", APP_PROCESS)
         } else {
             require(validNonce.matches(nonce))
@@ -232,7 +242,7 @@ internal object FrameworkTrial {
                 "-Ximage:/system/non-existent/boot.art", "-Xnoimage-dex2oat",
                 "-Djava.io.tmpdir=/data/local/tmp", "-cp", PROBE_PATH,
                 "/system/bin", "OriginFramework", nonce)
-            if (checkFonts) args += "--check-fonts"
+            if (checkPreload) args += "--check-preload"
         }
         return ProcessBuilder(args).directory(guest.root).apply {
             ArtTrial.environment(environment(), cp)
@@ -286,35 +296,62 @@ internal object FrameworkTrial {
             else " · requested ${PreloadInputs.HEAP_MIB} MiB"
     }
 
-    private fun fontSummary(text: String): String {
-        val events = text.lineSequence().filter { it.startsWith("OD37_") || it.startsWith("OD24_") }.toList()
-        val unknown = "Font check · guest tool results unconfirmed"
+    private fun probePair(text: String, prefix: String): List<String>? {
+        val events = text.lineSequence().filter { it.startsWith(prefix) || it.startsWith("OD24_") }.toList()
         if (events.size != stages.size + 2 || events.lastIndexOf("OD24_PARCEL") != stages.lastIndex - 1 ||
-            !events.last().startsWith("OD24_OK ")) return unknown
-        val probes = events.subList(stages.lastIndex, events.lastIndex)
-        if (!probes[0].startsWith("OD37_ICU ") || !probes[1].startsWith("OD37_TYPEFACE ")) return unknown
-        fun outcome(code: String, success: String) = when (code) {
-            "OK" -> success
-            "RESOURCE" -> "missing resource"
-            "CLASS" -> "missing class"
-            "NATIVE" -> "native link error"
-            "REFLECTION" -> "method lookup failed"
+            !events.last().startsWith("OD24_OK ")) return null
+        return events.subList(stages.lastIndex, events.lastIndex)
+    }
+
+    private fun outcome(code: String, success: String) = when (code) {
+        "OK" -> success
+        "RESOURCE" -> "missing resource"
+        "CLASS" -> "missing class"
+        "NATIVE" -> "native link error"
+        "REFLECTION" -> "method lookup failed"
+        "IO" -> "I/O error"
+        "SECURITY" -> "access denied"
+        "NULL" -> "null pointer"
+        "EMPTY_NUMBER" -> "empty numeric input"
+        "NUMBER" -> "invalid numeric input"
+        "ARGUMENT" -> "invalid argument"
+        "ERROR" -> "initialization failed"
+        else -> null
+    }
+
+    private fun inputSummary(text: String): List<String> {
+        val unknown = listOf("Preload · guest file and class checks unconfirmed")
+        val probes = probePair(text, "OD40_") ?: return unknown
+        val files = probes[0].split(' ', limit = 4)
+        val classes = probes[1].split(' ', limit = 5)
+        if (files.size != 3 || files[0] != "OD40_FONT_XML" ||
+            classes.size != 4 || classes[0] != "OD40_CLASSES") return unknown
+        fun file(code: String): String? = when (code) {
             "IO" -> "I/O error"
             "SECURITY" -> "access denied"
-            "NULL" -> "null pointer"
-            "EMPTY_NUMBER" -> "empty numeric input"
-            "NUMBER" -> "invalid numeric input"
-            "ARGUMENT" -> "invalid argument"
-            "ERROR" -> "initialization failed"
-            else -> null
+            "LIMIT" -> "over 1 MiB"
+            else -> code.toIntOrNull()?.takeIf { it in 0..1048576 && it.toString() == code }?.let { "$it bytes" }
         }
+        val legacy = file(files[1]) ?: return unknown
+        val fallback = file(files[2]) ?: return unknown
+        val pool = outcome(classes[1], "initialized") ?: return unknown
+        val effect = outcome(classes[2], "initialized") ?: return unknown
+        val rtp = outcome(classes[3], "initialized") ?: return unknown
+        return listOf("Font files · guest tool · fonts.xml $legacy · font_fallback.xml $fallback",
+            "Media classes · guest tool · SoundPool $pool · AudioEffect $effect · RtpStream $rtp")
+    }
+
+    private fun fontSummary(text: String): String {
+        val unknown = "Font check · guest tool results unconfirmed"
+        val probes = probePair(text, "OD37_") ?: return unknown
+        if (!probes[0].startsWith("OD37_ICU ") || !probes[1].startsWith("OD37_TYPEFACE ")) return unknown
         val script = probes[0].substringAfter(' ')
         val icu = if (script == "SCRIPT") "unexpected script" else outcome(script, "en-US → Latn") ?: return unknown
         val face = outcome(probes[1].substringAfter(' '), "initialized") ?: return unknown
         return "Font check · guest tool · ICU $icu · Typeface $face"
     }
 
-    fun verify(nonce: String, result: TrialResult, report: MutableList<String>, checkFonts: Boolean = false) {
+    fun verify(nonce: String, result: TrialResult, report: MutableList<String>, checkPreload: Boolean = false) {
         val (seen, exact) = markers(nonce, result.text)
         for (i in 0 until minOf(stages.lastIndex, seen)) report += "Framework · ${stages[i]} confirmed"
         val stage = stages.getOrNull(seen) ?: "process exit"
@@ -323,8 +360,9 @@ internal object FrameworkTrial {
         layout(exact, "app_process64 · $stage · missing or unexpected evidence")
         report += "Java Binder · manager [android.os.IServiceManager] · ping answered"
         report += "Framework test passed · app_process64 tool exited 0"
-        if (checkFonts) {
+        if (checkPreload) {
             report += heapSummary(result.text)
+            report += inputSummary(result.text)
             report += fontSummary(result.text)
         }
     }

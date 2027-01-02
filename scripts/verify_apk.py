@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test39")
-    assert declares("OriginDroid Test 0.39") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test40")
+    assert declares("OriginDroid Test 0.40") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -47,6 +47,9 @@ with ZipFile(sys.argv[1]) as apk:
     assert b"ro.vivo.os.version" in binder and b"OD38_VIVO_OS" in binder
     assert all(s in binder for s in (b"dalvik.vm.heapsize", b"OD39_HEAP_PROP",
                                      b"check-media-jni", b"libmedia_jni.so", b"OD39_MEDIA"))
+    assert all(s in binder for s in (b"check-soundpool", b"libsoundpool.so", b"OD40_SOUNDPOOL",
+                                     b"check-audioeffect-jni", b"libaudioeffect_jni.so", b"OD40_EFFECT",
+                                     b"check-rtp-jni", b"librtp_jni.so", b"OD40_RTP"))
     assert all(s in binder for s in (b"check-graphics", b"libdl.so", b"dlopen", b"dlsym", b"libandroid.so",
                                      b"AHardwareBuffer_fromHardwareBuffer", b"AHardwareBuffer_toHardwareBuffer",
                                      b"ANativeWindow_fromSurface", b"OD28_GRAPHICS"))
@@ -85,11 +88,14 @@ with ZipFile(sys.argv[1]) as apk:
     assert all(s in probe for s in (b"LOriginFramework;", b"OD24_ENTER", b"OD24_FRAMEWORK", b"OD24_PARCEL",
                                     b"/system/lib64/libandroid.so", b"OD24_MAPPINGS", b"OD24_TRACE", b"android.os.Trace", b"isEnabled",
                                     b"OD24_OK", b"checkService", b"pingBinder", b"com.android.internal.os.ZygoteInit"))
-    assert all(s in probe for s in (b"--check-fonts", b"OD37_ICU", b"OD37_TYPEFACE",
+    assert all(s in probe for s in (b"--check-preload", b"OD37_ICU", b"OD37_TYPEFACE",
                                     b"OD39_HEAP_MAX", b"maxMemory",
+                                    b"OD40_FONT_XML", b"/system/etc/fonts.xml", b"/system/etc/font_fallback.xml",
+                                    b"OD40_CLASSES", b"android.media.SoundPool", b"android.media.audiofx.AudioEffect",
+                                    b"android.net.rtp.RtpStream",
                                     b"EMPTY_NUMBER", b"Ljava/lang/NumberFormatException;",
                                     b"android.icu.util.ULocale", b"addLikelySubtags", b"android.graphics.Typeface"))
-    assert b"--check-fonts" not in supervisor
+    assert b"--check-preload" not in supervisor and b"OD40_" not in supervisor
     dex = [apk.read(p) for p in entries if p.startswith("classes") and p.endswith(".dex")]
     assert not any(b"text assets exceed 256 MiB" in part for part in dex)
     assert not any(b"LOriginProbe;" in part or b"LOriginFramework;" in part for part in dex)
@@ -97,6 +103,7 @@ with ZipFile(sys.argv[1]) as apk:
                                        "statsd", "libstats_jni.so", "framework-statsd.jar", "libvivo_runtime.so",
                                        "preloaded-classes", "framework-res.apk", "libjnigraphics.so", "libjavacrypto.so",
                                        "libmedia_jni.so", "libmedia_fixture.so",
+                                       "libsoundpool.so", "libaudioeffect_jni.so", "librtp_jni.so", "libaudio_fixture.so",
                                        "font_fallback.xml", "fonts.xml", "libpreload_fixture.so",
                                        "app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so",
                                        "libframework-connectivity-tiramisu-jni.so", "libframework-connectivity-jni.so",
@@ -114,8 +121,12 @@ with ZipFile(sys.argv[1]) as apk:
                    b"OD38_VIVO_OS", b"ro.vivo.os.version", b"link to font_fallback.xml", b"empty numeric input",
                    b"dalvik.vm.heapsize", b"256m", b"OD39_HEAP_PROP", b"OD39_HEAP_MAX", b"framework tool Java heap limit",
                    b"check-media-jni", b"/system/lib64/libmedia_jni.so", b"Media JNI lookup", b"OD39_MEDIA",
+                   b"check-soundpool", b"/system/lib64/libsoundpool.so", b"OD40_SOUNDPOOL",
+                   b"check-audioeffect-jni", b"/system/lib64/libaudioeffect_jni.so", b"OD40_EFFECT",
+                   b"check-rtp-jni", b"/system/lib64/librtp_jni.so", b"OD40_RTP",
+                   b"OD40_FONT_XML", b"OD40_CLASSES", b"Media classes", b"Font files", b"other system config",
                    b"image link ignored", b"missing libraries", b"uncaught java.lang.OutOfMemoryError",
-                   b"--check-fonts", b"OD37_ICU", b"OD37_TYPEFACE", b"log.tag.SystemFonts", b"log.tag.Typeface",
+                   b"--check-preload", b"OD37_ICU", b"OD37_TYPEFACE", b"log.tag.SystemFonts", b"log.tag.Typeface",
                    b"check-conscrypt", b"com_android_conscrypt", b"OD35_CONSCRYPT", b"Conscrypt lookup",
                    b"/apex/com.android.conscrypt/lib64/libjavacrypto.so", b"font_fallback.xml",
                    b"check-art-plugin", b"OD32_PLUGIN", b"OD32_CLIENT", b"ART plugin lookup",

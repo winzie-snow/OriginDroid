@@ -199,7 +199,8 @@ internal object Arm64Trial {
                     GuestLookup.CONNECTIVITY, GuestLookup.STATSD, GuestLookup.CONSCRYPT ->
                         report += FrameworkTrial.verifyBootJni(lookup, result)
                     GuestLookup.VIVO -> report += "$label · ${VivoRuntime.verify(guest.root, result)}"
-                    GuestLookup.MEDIA -> report += "$label · ${FrameworkTrial.verifyMedia(result)}"
+                    GuestLookup.MEDIA, GuestLookup.SOUNDPOOL, GuestLookup.EFFECT, GuestLookup.RTP ->
+                        report += "$label · ${FrameworkTrial.verifyPlatformJni(lookup, result)}"
                     GuestLookup.ART_PLUGIN -> {
                         FrameworkTrial.verifyArtPlugin(result)
                         report += "$label · ${ZygotePlugin.NAME} opened · plugin and client symbols resolved"
@@ -254,7 +255,7 @@ internal object Arm64Trial {
             probe != null -> "ART"
             else -> "file"
         }
-        val report = mutableListOf("OriginDroid 0.39 · Android 15 ARM64 $kind test")
+        val report = mutableListOf("OriginDroid 0.40 · Android 15 ARM64 $kind test")
         try {
             val tool = File(libDir, "libtawcroot.so")
             layout(tool.isFile && tool.canExecute(), "Installed ARM64 loader unavailable")
@@ -301,7 +302,10 @@ internal object Arm64Trial {
                                     checkLookup(tool, guest, work, report, progress, GuestLookup.VIVO)
                                 if (preload) {
                                     checkLookup(tool, guest, work, report, progress, GuestLookup.CONSCRYPT)
-                                    checkLookup(tool, guest, work, report, progress, GuestLookup.MEDIA)
+                                    for (lookup in GuestLookup.entries) {
+                                        if (lookup.platform != null)
+                                            checkLookup(tool, guest, work, report, progress, lookup)
+                                    }
                                 }
                                 bootJars
                             } else emptyList()

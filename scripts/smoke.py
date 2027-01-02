@@ -50,6 +50,9 @@ with tempfile.TemporaryDirectory() as directory:
     smoke_art_plugin(root)
     smoke_platform_jni(root, "check-vivo-runtime", "libvivo_runtime.so", "OD34_VIVO", False)
     smoke_platform_jni(root, "check-media-jni", "libmedia_jni.so", "OD39_MEDIA", True)
+    smoke_platform_jni(root, "check-soundpool", "libsoundpool.so", "OD40_SOUNDPOOL", True)
+    smoke_platform_jni(root, "check-audioeffect-jni", "libaudioeffect_jni.so", "OD40_EFFECT", True)
+    smoke_platform_jni(root, "check-rtp-jni", "librtp_jni.so", "OD40_RTP", True)
     subprocess.run(flags + ["tests/guest_fd.c", engine / "src/strings.c", engine / "src/dirent_filter.c",
                             "-o", binary], check=True)
     subprocess.run([binary, root], check=True, timeout=20)

@@ -49,6 +49,30 @@ class ZygotePreloadTest {
         assertThrows(LayoutError::class.java) { trace.verify() }
     }
 
+    @Test fun fontReadErrorsOnlyNameKnownFilesAndRecognizedErrnos() {
+        val first = "Failed to open/read system font configurations.\n"
+        fun open(path: String, errno: String) = "java.io.FileNotFoundException: $path: open failed: $errno (PRIVATE)"
+        for ((exception, expected) in listOf(
+            open("/system/etc/fonts.xml", "ENOENT") to " · fonts.xml · ENOENT",
+            open("/system/etc/font_fallback.xml", "EPERM") to " · font_fallback.xml · EPERM",
+            open("/product/etc/fonts_customization.xml", "EIO") to " · product fonts_customization.xml · EIO",
+            open("/data/user/PRIVATE", "EACCES") to " · other path · EACCES",
+            open("/system/etc/PRIVATE", "ENOENT") to " · other system config · ENOENT",
+            "android.system.ErrnoException: read failed: EIO" to " · path unconfirmed · EIO",
+            open("/system/etc/fonts.xml", "ENOENT_PRIVATE") to "",
+            "PRIVATE".repeat(320) + open("/system/etc/fonts.xml", "ENOENT") to "")) {
+            val trace = PreloadTrace()
+            val logs = ArtDiagnostics(true, trace)
+            repeat(32) { logs.send(info("noise", priority = 5)) }
+            logs.send(info(first + exception, "SystemFonts", 6))
+            logs.send(info(first + open("/system/etc/fonts.xml", "EISDIR"), "Other", 6))
+            val lines = trace.summary()
+            assertTrue(lines.any { it.endsWith("SystemFonts · open or read failed$expected") })
+            assertFalse(lines.any { "PRIVATE" in it })
+            assertThrows(LayoutError::class.java) { trace.verify() }
+        }
+    }
+
     @Test fun repeatedLinkerErrorsCountDistinctBasenamesWithoutRetainingGuestPaths() {
         val trace = PreloadTrace()
         val logs = ArtDiagnostics(true, trace)

@@ -79,6 +79,11 @@ record("jnigraphics.elf",["libandroid.so","libpreload_fixture.so"])
 record("preload-edge.elf",["libjnigraphics.so","libm.so"])
 record("media-jni.elf",["libandroid_runtime.so","libmedia_fixture.so","libc.so"])
 record("media-edge.elf",["libmedia_jni.so","libpreload_fixture.so"])
+# These dynamically loaded libraries share a dependency that leads back to SoundPool.
+record("soundpool.elf",["libaudio_fixture.so","libmedia_fixture.so"])
+record("effect.elf",["libaudio_fixture.so","libm.so"])
+record("rtp.elf",["libaudio_fixture.so","libc.so"])
+record("audio-edge.elf",["libsoundpool.so","libm.so"])
 # The stats dependency is deliberately absent from system/lib64. The
 # generated library reaches a second module file and then a system file.
 record("stats/lib64/libstatspull.so",["libstatssocket.so","libc.so"])
@@ -349,6 +354,10 @@ cp "$dir/jnigraphics.elf" "$system/lib64/libjnigraphics.so"
 cp "$dir/preload-edge.elf" "$system/lib64/libpreload_fixture.so"
 cp "$dir/media-jni.elf" "$system/lib64/libmedia_jni.so"
 cp "$dir/media-edge.elf" "$system/lib64/libmedia_fixture.so"
+cp "$dir/soundpool.elf" "$system/lib64/libsoundpool.so"
+cp "$dir/effect.elf" "$system/lib64/libaudioeffect_jni.so"
+cp "$dir/rtp.elf" "$system/lib64/librtp_jni.so"
+cp "$dir/audio-edge.elf" "$system/lib64/libaudio_fixture.so"
 classes="$system/etc/preloaded-classes"
 printf '%s\n' '# fixture' 'android.os.Parcel' 'android.R$id' '[B' '[Landroid.net.Uri;' > "$classes"
 for jar in android.hidl.base-V1.0-java android.hidl.manager-V1.0-java android.test.base org.apache.http.legacy unused; do
@@ -401,6 +410,18 @@ mkfs.erofs -zlz4 "$dir/eager-font-invalid.erofs" "$eager"
 rm "$legacy"
 printf '<familyset/>' > "$legacy"
 cp "$legacy" "$fallback"
+rm "$system/lib64/libaudio_fixture.so"
+mkfs.erofs -zlz4 "$dir/eager-audio-missing.erofs" "$eager"
+cp "$dir/audio-edge.elf" "$system/lib64/libaudio_fixture.so"
+cp "$dir/probe.elf" "$system/lib64/libaudioeffect_jni.so"
+mkfs.erofs -zlz4 "$dir/eager-effect-program.erofs" "$eager"
+cp "$dir/effect.elf" "$system/lib64/libaudioeffect_jni.so"
+rm "$system/lib64/libsoundpool.so" "$system/lib64/librtp_jni.so"
+ln -s /outside/private "$system/lib64/librtp_jni.so"
+mkfs.erofs -zlz4 "$dir/eager-rtp-link.erofs" "$eager"
+rm "$system/lib64/librtp_jni.so"
+cp "$dir/soundpool.elf" "$system/lib64/libsoundpool.so"
+cp "$dir/rtp.elf" "$system/lib64/librtp_jni.so"
 rm "$system/lib64/libmedia_fixture.so"
 mkfs.erofs -zlz4 "$dir/eager-media-missing.erofs" "$eager"
 cp "$dir/media-edge.elf" "$system/lib64/libmedia_fixture.so"

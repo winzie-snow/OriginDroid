@@ -68,11 +68,11 @@ class FrameworkTrialTest {
         assertFalse(run.environment().keys.any { it.startsWith("LD_") })
         assertThrows(LayoutError::class.java) { FrameworkTrial.command(tool, root, session, jars + "/data/a.jar", nonce) }
         assertThrows(IllegalArgumentException::class.java) { FrameworkTrial.command(tool, root, session, jars, "bad") }
-        assertThrows(IllegalArgumentException::class.java) { FrameworkTrial.command(tool, root, checkFonts = true) }
+        assertThrows(IllegalArgumentException::class.java) { FrameworkTrial.command(tool, root, checkPreload = true) }
         val eager = BinderTrial(root, tool.parentFile!!, folder.newFolder(), mutableListOf(), preload = true) {}
         val client = eager.command(BinderStep.FRAMEWORK, session, nonce, jars = jars)
-        assertEquals(args.drop(1) + "--check-fonts", client.command().drop(1))
-        assertFalse("--check-fonts" in eager.command(BinderStep.ZYGOTE, session, jars = jars).command())
+        assertEquals(args.drop(1) + "--check-preload", client.command().drop(1))
+        assertFalse("--check-preload" in eager.command(BinderStep.ZYGOTE, session, jars = jars).command())
     }
 
     @Test fun toolFontFindingsAreOptionalAndCannotSupplyTheBinderReply() {
@@ -126,21 +126,58 @@ class FrameworkTrialTest {
         }
     }
 
-    @Test fun mediaLookupRequiresThePlatformJniEntryPointAndNoOtherMarkers() {
-        val guest = TrialRoot(folder.newFolder(), "", null)
-        val cmd = FrameworkTrial.lookupCommand(folder.newFile(), guest, GuestLookup.MEDIA)
-        assertEquals(listOf("--", BINDER_PROBE, "check-media-jni"), cmd.command().takeLast(3))
-        assertFalse(cmd.command().any { "binderfs" in it || "cmdline" in it })
-        assertFalse(cmd.environment().keys.any { it.startsWith("LD_") })
-        val ok = "OD39_MEDIA JNI /system/lib64/libmedia_jni.so\n"
-        assertTrue("JNI_OnLoad confirmed" in FrameworkTrial.verifyMedia(TrialResult(0, ok)))
-        for (bad in listOf(TrialResult(0, "", ok), TrialResult(0, ok + ok), TrialResult(0, ok + "OD34_VIVO"),
-            TrialResult(0, ok.replace("JNI", "OPEN")), TrialResult(0, ok.replace("/system/", "/system_ext/")),
-            TrialResult(0, ok.replace("media_jni", "other")), TrialResult(0, ok, "using default configuration instead"),
-            TrialResult(51, ok), TrialResult(52, ok), TrialResult(53, ok))) {
-            assertThrows(LayoutError::class.java) { FrameworkTrial.verifyMedia(bad) }
+    @Test fun preloadToolObservationsAreBoundedAndIndependentOfFrameworkProof() {
+        val prefix = "OD24_ENTER\nOD24_MAPPINGS\nOD24_TRACE\nOD24_FRAMEWORK\nOD24_PARCEL\n"
+        val ok = "OD24_OK ${nonce.reversed()} android.os.IServiceManager\n"
+        val files = "OD40_FONT_XML 59677 59677\n"
+        val media = "OD40_CLASSES OK OK OK\n"
+        fun check(text: String, enabled: Boolean = true): List<String> {
+            val report = mutableListOf<String>()
+            FrameworkTrial.verify(nonce, TrialResult(0, text), report, enabled)
+            return report
         }
-        assertThrows(LayoutError::class.java) { ZygoteTrial.verify(TrialResult(0, ok), true) }
+        val good = prefix + files + "OD37_ICU OK\nOD37_TYPEFACE OK\n" + media + ok
+        val lines = check(good)
+        assertTrue("Font files · guest tool · fonts.xml 59677 bytes · font_fallback.xml 59677 bytes" in lines)
+        assertTrue("Media classes · guest tool · SoundPool initialized · AudioEffect initialized · RtpStream initialized" in lines)
+        assertTrue(check(good, false).last().startsWith("Framework test passed"))
+        val errors = check(prefix + "OD40_FONT_XML IO LIMIT\nOD40_CLASSES NATIVE OK CLASS\n" + ok)
+        assertTrue(errors.any { "fonts.xml I/O error · font_fallback.xml over 1 MiB" in it })
+        assertTrue(errors.any { "SoundPool native link error · AudioEffect initialized · RtpStream missing class" in it })
+        for (bad in listOf(prefix + files + ok, prefix + media + files + ok, files + prefix + media + ok,
+            prefix + files + ok + media, prefix + files + media + media + ok,
+            good.replace("59677", "1048577"), good.replace("59677", "-1"),
+            good.replace("OK OK OK", "OK /data/PRIVATE OK"), good.replace("OK OK OK", "OK OK OK OK"))) {
+            val report = check(bad)
+            assertTrue("Preload · guest file and class checks unconfirmed" in report)
+            assertFalse(report.any { "PRIVATE" in it || "Media classes" in it || "Font files" in it })
+        }
+        assertThrows(LayoutError::class.java) { check(prefix + files + media) }
+    }
+
+    @Test fun platformLookupsRequireTheMatchingJniEntryPointAndNoOtherMarkers() {
+        val guest = TrialRoot(folder.newFolder(), "", null)
+        fun check(lookup: GuestLookup, mode: String, library: String, marker: String) {
+            val cmd = FrameworkTrial.lookupCommand(folder.newFile(), guest, lookup)
+            assertEquals(listOf("--", BINDER_PROBE, mode), cmd.command().takeLast(3))
+            assertFalse(cmd.command().any { "binderfs" in it || "cmdline" in it })
+            assertFalse(cmd.environment().keys.any { it.startsWith("LD_") })
+            val ok = "$marker JNI /system/lib64/$library\n"
+            val wrong = if (lookup == GuestLookup.RTP) "OD40_EFFECT" else "OD40_RTP"
+            assertTrue("JNI_OnLoad confirmed" in FrameworkTrial.verifyPlatformJni(lookup, TrialResult(0, ok)))
+            for (bad in listOf(TrialResult(0, "", ok), TrialResult(0, ok + ok), TrialResult(0, ok + "OD34_VIVO"),
+                TrialResult(0, ok.replace("JNI", "OPEN")), TrialResult(0, ok.replace("/system/", "/system_ext/")),
+                TrialResult(0, ok.replace(library, "other.so")), TrialResult(0, ok.replace(marker, wrong)),
+                TrialResult(0, ok, "using default configuration instead"),
+                TrialResult(51, ok), TrialResult(52, ok), TrialResult(53, ok))) {
+                assertThrows(LayoutError::class.java) { FrameworkTrial.verifyPlatformJni(lookup, bad) }
+            }
+            assertThrows(LayoutError::class.java) { ZygoteTrial.verify(TrialResult(0, ok), true) }
+        }
+        check(GuestLookup.MEDIA, "check-media-jni", "libmedia_jni.so", "OD39_MEDIA")
+        check(GuestLookup.SOUNDPOOL, "check-soundpool", "libsoundpool.so", "OD40_SOUNDPOOL")
+        check(GuestLookup.EFFECT, "check-audioeffect-jni", "libaudioeffect_jni.so", "OD40_EFFECT")
+        check(GuestLookup.RTP, "check-rtp-jni", "librtp_jni.so", "OD40_RTP")
     }
 
     @Test fun listingRequiresRealRuntimeAndExactLinkerPaths() {
@@ -538,9 +575,12 @@ class FrameworkTrialTest {
                 assertTrue(lines.any { "fonts.xml 12 bytes · font_fallback.xml 12 bytes" in it })
                 assertFalse(lines.any { "compatibility copy" in it })
                 assertTrue(lines.any { "5 additional framework JARs" in it })
-                assertTrue(lines.any { "/system/lib64/libmedia_jni.so · ARM64 ELF · dependencies checked" in it })
+                for (name in listOf("libmedia_jni.so", "libsoundpool.so", "libaudioeffect_jni.so", "librtp_jni.so"))
+                    assertEquals(1, lines.count { "/system/lib64/$name · ARM64 ELF · dependencies checked" in it })
                 for (path in listOf(PreloadInputs.CLASSES, ConscryptJni.PATH, "/system/lib64/libjnigraphics.so",
                     "/system/lib64/libmedia_jni.so", "/system/lib64/libmedia_fixture.so",
+                    "/system/lib64/libsoundpool.so", "/system/lib64/libaudioeffect_jni.so",
+                    "/system/lib64/librtp_jni.so", "/system/lib64/libaudio_fixture.so",
                     "/system/lib64/libpreload_fixture.so", "/system/fonts/Example-Regular.ttf", "/system/fonts/Fallback.ttc",
                     "/system/etc/fonts.xml", "/system/etc/font_fallback.xml", "/system/usr/hyphen-data/hyph-en-us.hyb",
                     "/system/framework/android.test.base.jar", "/system_ext/framework/androidx.window.extensions.jar")) {
@@ -648,7 +688,8 @@ class FrameworkTrialTest {
                 framework.prepare(mode)
                 assertFalse(File(root, PreloadInputs.CLASSES).exists())
                 assertFalse(File(root, "system/lib64/libpreload_fixture.so").exists())
-                assertFalse(File(root, PreloadInputs.MEDIA_PATH).exists())
+                for (jni in PreloadInputs.platform) assertFalse(File(root, jni.path).exists())
+                assertFalse(File(root, "system/lib64/libaudio_fixture.so").exists())
                 assertFalse(File(root, "system/lib64/libmedia_fixture.so").exists())
                 assertFalse(File(root, "system/fonts").exists())
                 assertFalse(ConscryptJni.NAMESPACE in File(root, "$APP_CONFIG/ld.config.txt").readText())
@@ -661,6 +702,9 @@ class FrameworkTrialTest {
         for ((image, cause) in listOf("vivo" to "preloaded-classes", "eager-link" to "preloaded-classes",
             "eager-media-missing" to "Incomplete app_process64", "eager-media-link" to "missing regular guest /system/lib64/libmedia_jni.so",
             "eager-media-program" to "Expected a shared libmedia_jni.so",
+            "eager-audio-missing" to "Incomplete app_process64",
+            "eager-effect-program" to "Expected a shared libaudioeffect_jni.so",
+            "eager-rtp-link" to "missing regular guest /system/lib64/libsoundpool.so, /system/lib64/librtp_jni.so",
             "eager-missing-edge" to "Incomplete app_process64", "eager-program" to "Expected a shared libjnigraphics",
             "eager-crypto" to ConscryptJni.PATH)) {
             withFramework("$image.erofs") { framework, root, lines, _ ->
@@ -670,6 +714,7 @@ class FrameworkTrialTest {
                 assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
                 if (image == "eager-missing-edge") assertTrue(lines.any { "needs libpreload_fixture.so" in it })
                 if (image == "eager-media-missing") assertTrue("libmedia_jni.so needs libmedia_fixture.so" in lines)
+                if (image == "eager-audio-missing") assertTrue("libsoundpool.so needs libaudio_fixture.so" in lines)
             }
         }
     }

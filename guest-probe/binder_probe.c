@@ -274,6 +274,12 @@ int main(int argc, char **argv) {
         return check_platform_jni("libvivo_runtime.so", "OD34_VIVO", 0);
     if (argc == 2 && !strcmp(argv[1], "check-media-jni"))
         return check_platform_jni("libmedia_jni.so", "OD39_MEDIA", 1);
+    if (argc == 2 && !strcmp(argv[1], "check-soundpool"))
+        return check_platform_jni("libsoundpool.so", "OD40_SOUNDPOOL", 1);
+    if (argc == 2 && !strcmp(argv[1], "check-audioeffect-jni"))
+        return check_platform_jni("libaudioeffect_jni.so", "OD40_EFFECT", 1);
+    if (argc == 2 && !strcmp(argv[1], "check-rtp-jni"))
+        return check_platform_jni("librtp_jni.so", "OD40_RTP", 1);
 #ifdef __ANDROID__
     if (argc == 2 && !strcmp(argv[1], "check-connectivity"))
         return check_boot_jni("com_android_tethering", "libframework-connectivity-tiramisu-jni.so",

@@ -769,10 +769,12 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 // same APEX in prepareArt. Never substitute a platform copy.
                 layout(ConscryptJni.JAR in jars && output(ConscryptJni.PATH).isFile,
                     "Preload · missing guest ${ConscryptJni.PATH}")
-                // CamcorderProfile loads media_jni dynamically. It is a
-                // platform library, not a reason to start any media services.
-                layout(tree.find(base + "lib64/${PreloadInputs.MEDIA}")?.regular == true,
-                    "Preload · missing regular guest ${PreloadInputs.MEDIA_PATH}")
+                // Check every dynamic root before walking the combined graph.
+                // The provider for each of these entries must be the system image.
+                val absent = PreloadInputs.platform.filter {
+                    tree.find(base + "lib64/${it.library}")?.regular != true
+                }
+                layout(absent.isEmpty(), "Preload · missing regular guest " + absent.joinToString { it.path })
                 val beforePreload = libraries.size
                 for (lib in PreloadInputs.libraries) enqueue("Zygote preload", lib)
                 drain()

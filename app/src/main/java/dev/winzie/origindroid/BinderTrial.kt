@@ -137,7 +137,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         }
         if (step == BinderStep.FRAMEWORK) {
             require(linker == null)
-            return FrameworkTrial.command(File(lib, "libtawcroot.so"), guest, dir, jars, nonce, checkFonts = preload)
+            return FrameworkTrial.command(File(lib, "libtawcroot.so"), guest, dir, jars, nonce, checkPreload = preload)
         }
         require(jars.isEmpty())
         require(if (step == BinderStep.CLIENT) challenge.matches(nonce) else nonce.isEmpty())
@@ -370,7 +370,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
             }
             reportDenials()
             report += "Private registry · active through framework tool exit"
-            FrameworkTrial.verify(nonce, client.result(), report, checkFonts = preload)
+            FrameworkTrial.verify(nonce, client.result(), report, checkPreload = preload)
         }
     }
 
