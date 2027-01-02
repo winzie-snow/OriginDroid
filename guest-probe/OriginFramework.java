@@ -47,6 +47,7 @@ public final class OriginFramework {
     }
 
     private static void checkFonts() {
+        mark("OD39_HEAP_MAX " + Runtime.getRuntime().maxMemory());
         try {
             Class<?> locale = Class.forName("android.icu.util.ULocale", true, null);
             Object en = locale.getMethod("forLanguageTag", String.class).invoke(null, "en-US");

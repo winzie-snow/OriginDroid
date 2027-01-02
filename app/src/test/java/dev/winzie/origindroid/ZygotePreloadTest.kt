@@ -49,6 +49,26 @@ class ZygotePreloadTest {
         assertThrows(LayoutError::class.java) { trace.verify() }
     }
 
+    @Test fun repeatedLinkerErrorsCountDistinctBasenamesWithoutRetainingGuestPaths() {
+        val trace = PreloadTrace()
+        val logs = ArtDiagnostics(true, trace)
+        fun failed(name: String) {
+            logs.send(info("Problem preloading PRIVATE: java.lang.UnsatisfiedLinkError: dlopen failed: " +
+                "library \"$name\" not found: needed by /data/user/PRIVATE", priority = 5))
+        }
+        repeat(30) { logs.send(info("noise", priority = 5)) }
+        repeat(12) { failed("libmedia_jni.so") }
+        for (name in listOf("/outside/libPRIVATE.so", "lib../PRIVATE.so", "libA.so", "libB.so", "libC.so", "libD.so"))
+            failed(name)
+        failed("libmedia_jni.so")
+        val lines = trace.summary()
+        assertTrue(lines.any { "19 native load errors" in it })
+        assertEquals("Preload · missing libraries · libmedia_jni.so ×13 · libA.so ×1 · libB.so ×1 · libC.so ×1",
+            lines.single { "missing libraries" in it })
+        assertFalse(lines.any { "PRIVATE" in it || "libD.so" in it })
+        assertThrows(LayoutError::class.java) { trace.verify() }
+    }
+
     @Test fun classListCountsDescriptorsAndSynthesizedNamesWithoutEchoingThem() {
         val valid = listOf(" # fixture", "", "android.R\$id", "android.a.Class-IA", "[B", "[[Ljava.lang.String;")
         assertEquals(4, PreloadInputs.count(valid.asSequence()))

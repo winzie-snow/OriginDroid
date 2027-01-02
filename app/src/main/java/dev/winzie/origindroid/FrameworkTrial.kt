@@ -13,6 +13,7 @@ internal enum class GuestLookup(val mode: String, val label: String) {
     CONNECTIVITY("check-connectivity", "Connectivity lookup"),
     STATSD("check-statsd", "StatsD lookup"),
     CONSCRYPT("check-conscrypt", "Conscrypt lookup"),
+    MEDIA("check-media-jni", "Media JNI lookup"),
     VIVO("check-vivo-runtime", "Vivo runtime lookup"),
     ART_PLUGIN("check-art-plugin", "ART plugin lookup")
 }
@@ -157,6 +158,22 @@ internal object FrameworkTrial {
             "Missing or unexpected ART plugin origins")
     }
 
+    fun verifyMedia(result: TrialResult): String {
+        layout(!result.configRejected(), "Guest linker configuration rejected")
+        val lib = PreloadInputs.MEDIA
+        val error = when (result.exit) {
+            51 -> "Cannot open $lib · ${result.hint()}"
+            52 -> "No unique mapping for $lib"
+            53 -> "Unconfirmed JNI_OnLoad origin in $lib"
+            else -> result.hint()
+        }
+        layout(result.exit == 0, error)
+        val markers = result.text.lineSequence().filter { it.startsWith("OD") }
+        layout(markers.singleOrNull() == "OD39_MEDIA JNI ${PreloadInputs.MEDIA_PATH}",
+            "Missing or unexpected $lib mapping evidence")
+        return "$lib opened · guest mapping and JNI_OnLoad confirmed"
+    }
+
     fun verifyBootJni(lookup: GuestLookup, result: TrialResult): String {
         val (namespace, library, marker) = when (lookup) {
             GuestLookup.CONNECTIVITY -> Triple(ConnectivityJni.NAMESPACE, ConnectivityJni.T_LIB, "OD30_CONNECTIVITY")
@@ -254,8 +271,21 @@ internal object FrameworkTrial {
         return "Framework interrupted · last checkpoint · $last"
     }
 
-    // These two optional observations cannot satisfy a framework checkpoint
+    // These optional observations cannot satisfy a framework checkpoint
     // or the independently checked preload transcript in the next process.
+    private fun heapSummary(text: String): String {
+        val line = text.lineSequence().filter { it.startsWith("OD39_HEAP_MAX") }.singleOrNull()
+        val bytes = line?.removePrefix("OD39_HEAP_MAX ")?.takeIf {
+            it.length in 1..10 && it.all { c -> c in '0'..'9' }
+        }?.toLongOrNull()
+        val mib = 1048576L
+        val prefix = "Preload · framework tool Java heap limit · "
+        if (bytes == null || bytes !in mib..4096 * mib || bytes % mib != 0L) return prefix + "unconfirmed"
+        val observed = bytes / mib
+        return prefix + "$observed MiB" + if (observed == PreloadInputs.HEAP_MIB.toLong()) ""
+            else " · requested ${PreloadInputs.HEAP_MIB} MiB"
+    }
+
     private fun fontSummary(text: String): String {
         val events = text.lineSequence().filter { it.startsWith("OD37_") || it.startsWith("OD24_") }.toList()
         val unknown = "Font check · guest tool results unconfirmed"
@@ -293,6 +323,9 @@ internal object FrameworkTrial {
         layout(exact, "app_process64 · $stage · missing or unexpected evidence")
         report += "Java Binder · manager [android.os.IServiceManager] · ping answered"
         report += "Framework test passed · app_process64 tool exited 0"
-        if (checkFonts) report += fontSummary(result.text)
+        if (checkFonts) {
+            report += heapSummary(result.text)
+            report += fontSummary(result.text)
+        }
     }
 }

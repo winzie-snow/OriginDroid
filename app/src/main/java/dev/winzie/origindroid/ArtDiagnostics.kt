@@ -78,6 +78,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
         var firstLinker: String? = null
         var firstZygote: String? = null
         var firstStderr: String? = null
+        var heapFailure: String? = null
         val eager = zygote && preload != null
         var firstCause: String? = null
         var lastCause: String? = null
@@ -93,9 +94,24 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
                 if (line.isBlank() || "OD16_" in line || "OD20_" in line || "OD22_" in line ||
                     "OD23_" in line || "OD24_" in line || "OD28_" in line || "OD29_" in line ||
                     "OD30_" in line || "OD31_" in line || "OD32_" in line || "OD33_" in line ||
-                    "OD34_" in line || "OD35_" in line || "OD37_" in line || "OD38_" in line) continue
+                    "OD34_" in line || "OD35_" in line || "OD37_" in line || "OD38_" in line ||
+                    "OD39_" in line) continue
                 if (eager) {
-                    if (line.startsWith("Caused by: ")) {
+                    if (line.startsWith("Exception in thread \"main\" java.lang.OutOfMemoryError:")) {
+                        // This is a new uncaught error. A caught font I/O
+                        // exception earlier in the run is not its cause.
+                        firstCause = null
+                        lastCause = null
+                        javaFrames.clear()
+                        inTrace = true
+                        inCauseChain = false
+                        val bytes = growthLimit.find(line)?.groupValues?.get(1)?.toLongOrNull()
+                        val mib = 1048576L
+                        val limitText = if (bytes != null && bytes in mib..4096 * mib && bytes % mib == 0L)
+                            " · ART growth limit ${bytes / mib} MiB" else ""
+                        heapFailure = "Zygote · uncaught java.lang.OutOfMemoryError" + limitText
+                        continue
+                    } else if (line.startsWith("Caused by: ")) {
                         val cause = sanitize(line)
                         // Do not pair a recovered startup exception from a
                         // different packet with the final initializer failure.
@@ -162,7 +178,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
         val javaSample = if (javaFrames.isEmpty()) null else
             "Java stack sample · " + javaFrames.joinToString(" → ").take(330)
         val selected = linkedSetOf<String>()
-        selected += listOfNotNull(fatalCause, firstAbort, firstZygote, firstLinker)
+        selected += listOfNotNull(heapFailure, fatalCause, firstAbort, firstZygote, firstLinker)
         selected += causes
         selected += listOfNotNull(javaSample, firstFatal, firstError, firstStderr)
         selected += details.values.filterNot { it.startsWith("W · ") }.take(6)
@@ -178,6 +194,7 @@ internal class ArtDiagnostics(private val zygote: Boolean = false, private val p
     }
 
     private companion object {
+        val growthLimit = Regex("""\bgrowth limit ([0-9]{1,10})(?:[;, ]|$)""")
         val announcement = "Zygote\u0000Accepting command socket connections\u0000".toByteArray()
         val zygoteFailure = Regex("""(?i)zygote died|failed to (?:unshare|mount|setpgid|drop root|restore root)|error (?:creating|changing) (?:dalvik|cache)|socket unset|error building socket|unable to fetch (?:zygote|usap)|zygote settaskprofiles|unable to determine abi|(?:error|failure) preloading|error reading /system/etc/preloaded-classes""")
         val fdMissing = Regex("""readlink\("/proc/self/fd/(\d{1,7})"\) failed: No such file or directory \[fd=\1\]""")

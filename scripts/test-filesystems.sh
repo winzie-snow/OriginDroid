@@ -77,6 +77,8 @@ record("vivo-linked.elf",["libandroid_runtime.so","libbinder.so","libc.so","libv
 record("javacrypto.elf",["libnativehelper.so","libpreload_fixture.so","libc.so"])
 record("jnigraphics.elf",["libandroid.so","libpreload_fixture.so"])
 record("preload-edge.elf",["libjnigraphics.so","libm.so"])
+record("media-jni.elf",["libandroid_runtime.so","libmedia_fixture.so","libc.so"])
+record("media-edge.elf",["libmedia_jni.so","libpreload_fixture.so"])
 # The stats dependency is deliberately absent from system/lib64. The
 # generated library reaches a second module file and then a system file.
 record("stats/lib64/libstatspull.so",["libstatssocket.so","libc.so"])
@@ -345,6 +347,8 @@ mkdir -p "$crypto" "$system/fonts" "$system/usr/hyphen-data"
 cp "$dir/javacrypto.elf" "$crypto/libjavacrypto.so"
 cp "$dir/jnigraphics.elf" "$system/lib64/libjnigraphics.so"
 cp "$dir/preload-edge.elf" "$system/lib64/libpreload_fixture.so"
+cp "$dir/media-jni.elf" "$system/lib64/libmedia_jni.so"
+cp "$dir/media-edge.elf" "$system/lib64/libmedia_fixture.so"
 classes="$system/etc/preloaded-classes"
 printf '%s\n' '# fixture' 'android.os.Parcel' 'android.R$id' '[B' '[Landroid.net.Uri;' > "$classes"
 for jar in android.hidl.base-V1.0-java android.hidl.manager-V1.0-java android.test.base org.apache.http.legacy unused; do
@@ -397,6 +401,16 @@ mkfs.erofs -zlz4 "$dir/eager-font-invalid.erofs" "$eager"
 rm "$legacy"
 printf '<familyset/>' > "$legacy"
 cp "$legacy" "$fallback"
+rm "$system/lib64/libmedia_fixture.so"
+mkfs.erofs -zlz4 "$dir/eager-media-missing.erofs" "$eager"
+cp "$dir/media-edge.elf" "$system/lib64/libmedia_fixture.so"
+cp "$dir/probe.elf" "$system/lib64/libmedia_jni.so"
+mkfs.erofs -zlz4 "$dir/eager-media-program.erofs" "$eager"
+rm "$system/lib64/libmedia_jni.so"
+ln -s /outside/private "$system/lib64/libmedia_jni.so"
+mkfs.erofs -zlz4 "$dir/eager-media-link.erofs" "$eager"
+rm "$system/lib64/libmedia_jni.so"
+cp "$dir/media-jni.elf" "$system/lib64/libmedia_jni.so"
 rm "$system/lib64/libpreload_fixture.so"
 mkfs.erofs -zlz4 "$dir/eager-missing-edge.erofs" "$eager"
 cp "$dir/preload-edge.elf" "$system/lib64/libpreload_fixture.so"

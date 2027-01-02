@@ -294,7 +294,7 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
         start(BinderStep.READ).use { reader ->
             waitFor("Reading the guest property area") { !reader.process.isAlive }
             checked(reader.step, reader.result())
-            GuestRegistry.verifyRead(reader.result(), published, vivo)
+            GuestRegistry.verifyRead(reader.result(), published, vivo, preload && published)
         }
     }
 
@@ -456,6 +456,8 @@ internal class BinderTrial(private val guest: TrialRoot, private val lib: File, 
                             report += "Guest Bionic · servicemanager.ready=true read back"
                             if (vivo != null)
                                 report += "Guest Bionic · ro.vivo.os.version=" + vivo.value + " read back"
+                            if (preload)
+                                report += "Guest Bionic · ${PreloadInputs.HEAP_KEY}=${PreloadInputs.HEAP_SIZE} read back"
                             policy.requireLive()
                             RegistryPolicy.verify(prefix(server.err), prefix(policy.out), complete = false)
                             report += "Guest policy · manager add verified"

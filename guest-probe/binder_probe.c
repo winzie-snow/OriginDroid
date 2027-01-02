@@ -203,16 +203,15 @@ static int check_art_plugin(void) {
     return 0;
 }
 
-static const char vivo_runtime[] = "libvivo_runtime.so";
-struct vivo_mapping { char path[256]; };
+struct jni_mapping { const char *name; char path[256]; };
 
-static int find_vivo_runtime(struct dl_phdr_info *info, size_t size, void *data) {
+static int find_jni_mapping(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size;
+    struct jni_mapping *found = data;
     const char *path = info->dlpi_name;
     if (!path) return 0;
     const char *slash = strrchr(path, '/');
-    if (strcmp(slash ? slash + 1 : path, vivo_runtime)) return 0;
-    struct vivo_mapping *found = data;
+    if (strcmp(slash ? slash + 1 : path, found->name)) return 0;
     size_t len = strnlen(path, sizeof(found->path));
     if (found->path[0] || len == sizeof(found->path)) return 1;
     memcpy(found->path, path, len + 1);
@@ -220,23 +219,24 @@ static int find_vivo_runtime(struct dl_phdr_info *info, size_t size, void *data)
 }
 
 // Load by the same fixed basename as the guest, without calling JNI_OnLoad.
-// A JNI library may omit that entry point. If present, it must belong to
-// this object, not one of its dependencies. The app checks the staged path.
-static int check_vivo_runtime(void) {
-    void *handle = dlopen(vivo_runtime, RTLD_NOW | RTLD_LOCAL);
+// Only the Vivo probe allows the entry point to be absent. A dependency's
+// symbol never counts. The app independently checks the exact staged path.
+static int check_platform_jni(const char *name, const char *marker, int require_jni) {
+    void *handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char *error = dlerror();
-        if (error) fprintf(stderr, "Vivo runtime dlopen failed: %.512s\n", error);
+        if (error) fprintf(stderr, "%s dlopen failed: %.512s\n", name, error);
         return 51;
     }
-    struct vivo_mapping found = {0};
-    if (dl_iterate_phdr(find_vivo_runtime, &found) || !found.path[0]) return 52;
+    struct jni_mapping found = {.name = name};
+    if (dl_iterate_phdr(find_jni_mapping, &found) || !found.path[0]) return 52;
     void *entry = dlsym(handle, "JNI_OnLoad");
+    if (!entry && require_jni) return 53;
     if (entry) {
         Dl_info owner = {0};
         if (!dladdr(entry, &owner) || !owner.dli_fname || strcmp(owner.dli_fname, found.path)) return 53;
     }
-    printf("OD34_VIVO %s %s\n", entry ? "JNI" : "OPEN", found.path);
+    printf("%s %s %s\n", marker, entry ? "JNI" : "OPEN", found.path);
     return 0;
 }
 
@@ -270,7 +270,10 @@ static int check_boot_jni(const char *ns_name, const char *library, const char *
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "check-graphics")) return check_graphics();
     if (argc == 2 && !strcmp(argv[1], "check-art-plugin")) return check_art_plugin();
-    if (argc == 2 && !strcmp(argv[1], "check-vivo-runtime")) return check_vivo_runtime();
+    if (argc == 2 && !strcmp(argv[1], "check-vivo-runtime"))
+        return check_platform_jni("libvivo_runtime.so", "OD34_VIVO", 0);
+    if (argc == 2 && !strcmp(argv[1], "check-media-jni"))
+        return check_platform_jni("libmedia_jni.so", "OD39_MEDIA", 1);
 #ifdef __ANDROID__
     if (argc == 2 && !strcmp(argv[1], "check-connectivity"))
         return check_boot_jni("com_android_tethering", "libframework-connectivity-tiramisu-jni.so",
@@ -294,6 +297,11 @@ int main(int argc, char **argv) {
         if (n) {
             if (n < 1 || n > 5 || strspn(value, "0123456789.") != (size_t)n) return 33;
             printf("OD38_VIVO_OS %s\n", value);
+        }
+        n = __system_property_get("dalvik.vm.heapsize", value);
+        if (n) {
+            if (n != 4 || value[3] != 'm' || strspn(value, "0123456789") != 3) return 33;
+            printf("OD39_HEAP_PROP %s\n", value);
         }
         return 0;
     }

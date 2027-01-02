@@ -76,6 +76,9 @@ internal object GuestRegistry {
         }
         if (preload) {
             if (vivo != null) keys[VivoOsVersion.KEY] = vivo.value
+            // Without init, AndroidRuntime falls back to a small -Xmx even
+            // when the separate standalone dalvikvm trial specified its own.
+            keys[PreloadInputs.HEAP_KEY] = PreloadInputs.HEAP_SIZE
             // The class/resource trial has no vendor graphics stack. Only
             // the disposable guest sees this headless test configuration.
             keys["ro.zygote.disable_gl_preload"] = "true"
@@ -134,15 +137,20 @@ internal object GuestRegistry {
         return out.array()
     }
 
-    fun verifyRead(result: TrialResult, published: Boolean, vivo: VivoOsVersion? = null) {
-        require(vivo == null || published)
+    fun verifyRead(result: TrialResult, published: Boolean, vivo: VivoOsVersion? = null,
+                   preload: Boolean = false) {
+        require(!preload || published)
+        require(vivo == null || preload)
         val expected = if (published) "OD22_READ true" else "OD22_UNSET"
         val lines = result.text.removeSuffix("\n").lines()
         layout(result.exit == 0 && !result.configRejected() && lines.first() == expected,
             if (published) "Guest Bionic did not read back servicemanager.ready"
             else "Cannot confirm an empty guest property area")
-        val extra = if (vivo == null) emptyList() else listOf("OD38_VIVO_OS " + vivo.value)
-        layout(lines.drop(1) == extra, "Guest Bionic · unexpected or missing Vivo OS version")
+        val extra = buildList {
+            if (vivo != null) add("OD38_VIVO_OS " + vivo.value)
+            if (preload) add("OD39_HEAP_PROP " + PreloadInputs.HEAP_SIZE)
+        }
+        layout(lines.drop(1) == extra, "Guest Bionic · unexpected Vivo version or heap setting")
     }
 
     fun verifyList(result: TrialResult, live: Boolean, managerFailed: Boolean) {

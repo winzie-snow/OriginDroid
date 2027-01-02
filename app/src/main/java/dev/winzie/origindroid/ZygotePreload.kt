@@ -7,12 +7,19 @@ import java.nio.ByteOrder
 /** These names never come from an intent, an init command or a class list. */
 internal object PreloadInputs {
     const val CLASSES = "/system/etc/preloaded-classes"
+    // Only the eager private app_process profile reads this ceiling. Starting
+    // the VM does not reserve this much physical memory up front.
+    const val HEAP_KEY = "dalvik.vm.heapsize"
+    const val HEAP_MIB = 256
+    const val HEAP_SIZE = "${HEAP_MIB}m"
+    const val MEDIA = "libmedia_jni.so"
+    const val MEDIA_PATH = "/system/lib64/$MEDIA"
     const val LEGACY = "etc/fonts.xml"
     const val FALLBACK = "etc/font_fallback.xml"
     val systemJars = listOf("android.hidl.base-V1.0-java.jar", "android.hidl.manager-V1.0-java.jar",
         "android.test.base.jar", "org.apache.http.legacy.jar")
     val windowJars = listOf("androidx.window.extensions.jar", "androidx.window.sidecar.jar")
-    val libraries = setOf("libjnigraphics.so", ConscryptJni.LIB)
+    val libraries = setOf("libjnigraphics.so", ConscryptJni.LIB, MEDIA)
     val font = Regex("""[A-Za-z0-9][A-Za-z0-9+_.-]{0,123}\.(ttf|ttc|otf|otc)""", RegexOption.IGNORE_CASE)
     val dictionary = Regex("""hyph-[A-Za-z0-9_-]{1,48}\.hyb""")
     private val binaryName = Regex("""[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*""")
@@ -80,6 +87,7 @@ internal class PreloadTrace {
     private var hooksEnded = false
     private var classErrors = 0
     private var classMissing = 0
+    private val missingLibraries = linkedMapOf<String, Int>()
     private var problem: String? = null
     private val fontConfigs = linkedSetOf<String>()
     private var fontWarmups = 0
@@ -136,7 +144,14 @@ internal class PreloadTrace {
                     text.startsWith("Error reading ${PreloadInputs.CLASSES}") ||
                     text.startsWith("Couldn't find ${PreloadInputs.CLASSES}")) ->
                     problem = "Android reported a class preload failure"
-                tag == "Zygote" && text.startsWith("Problem preloading ") -> classErrors++
+                tag == "Zygote" && text.startsWith("Problem preloading ") -> {
+                    classErrors++
+                    // Count only explicit linker failures. Multiple classes can
+                    // all require the same object, even after the log sample fills.
+                    val name = missingLibrary.find(text)?.groupValues?.get(1)
+                    if (name != null && (name in missingLibraries || missingLibraries.size < 4))
+                        missingLibraries[name] = missingLibraries.getOrDefault(name, 0) + 1
+                }
                 tag == "Zygote" && text.startsWith("Class not found for preloading: ") -> classMissing++
             }
             return
@@ -164,6 +179,8 @@ internal class PreloadTrace {
         if (classes > 0) add("Preload · Android reported $classes classes")
         if (classMissing + classErrors > 0)
             add("Preload · class warnings · $classMissing missing · $classErrors native load errors")
+        if (missingLibraries.isNotEmpty())
+            add("Preload · missing libraries · " + missingLibraries.entries.joinToString(" · ") { "${it.key} ×${it.value}" })
         if (resources.isNotEmpty()) add("Preload · resource batches · " + resources.joinToString(" + "))
         when {
             invalid -> add("Preload · inconsistent Android progress events")
@@ -182,6 +199,7 @@ internal class PreloadTrace {
 
     private companion object {
         val sequence = Regex(""" <[0-9]{1,6}>$""")
+        val missingLibrary = Regex("""dlopen failed: library "(lib[A-Za-z0-9_+-]{1,60}\.so)" not found\b""")
         val totals = Regex("""\.\.\.preloaded ([0-9]{1,6}) (classes|resources) in [0-9]{1,7}ms\.""")
     }
 }

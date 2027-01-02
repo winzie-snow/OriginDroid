@@ -10,8 +10,8 @@ with ZipFile(sys.argv[1]) as apk:
     manifest = apk.read("AndroidManifest.xml")
     def declares(text):
         return text.encode() in manifest or text.encode("utf-16le") in manifest
-    assert declares("dev.winzie.origindroid.runtime.test38")
-    assert declares("OriginDroid Test 0.38") and declares("MainActivity")
+    assert declares("dev.winzie.origindroid.runtime.test39")
+    assert declares("OriginDroid Test 0.39") and declares("MainActivity")
     assert not any(declares(s) for s in ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "RepairActivity"))
     libs = {p for p in entries if p.startswith("lib/") and p.endswith(".so")}
     expected = {f"lib/arm64-v8a/lib{name}.so" for name in tools | libraries}
@@ -45,6 +45,8 @@ with ZipFile(sys.argv[1]) as apk:
     binder = apk.read("assets/origin-binder")
     assert b"__system_property_get" in binder and b"read-ready" in binder
     assert b"ro.vivo.os.version" in binder and b"OD38_VIVO_OS" in binder
+    assert all(s in binder for s in (b"dalvik.vm.heapsize", b"OD39_HEAP_PROP",
+                                     b"check-media-jni", b"libmedia_jni.so", b"OD39_MEDIA"))
     assert all(s in binder for s in (b"check-graphics", b"libdl.so", b"dlopen", b"dlsym", b"libandroid.so",
                                      b"AHardwareBuffer_fromHardwareBuffer", b"AHardwareBuffer_toHardwareBuffer",
                                      b"ANativeWindow_fromSurface", b"OD28_GRAPHICS"))
@@ -84,6 +86,7 @@ with ZipFile(sys.argv[1]) as apk:
                                     b"/system/lib64/libandroid.so", b"OD24_MAPPINGS", b"OD24_TRACE", b"android.os.Trace", b"isEnabled",
                                     b"OD24_OK", b"checkService", b"pingBinder", b"com.android.internal.os.ZygoteInit"))
     assert all(s in probe for s in (b"--check-fonts", b"OD37_ICU", b"OD37_TYPEFACE",
+                                    b"OD39_HEAP_MAX", b"maxMemory",
                                     b"EMPTY_NUMBER", b"Ljava/lang/NumberFormatException;",
                                     b"android.icu.util.ULocale", b"addLikelySubtags", b"android.graphics.Typeface"))
     assert b"--check-fonts" not in supervisor
@@ -93,6 +96,7 @@ with ZipFile(sys.argv[1]) as apk:
     assert not any(n.split("/")[-1] in ("adb", "adbd", "libadbconnection.so", "libadbconnection_client.so",
                                        "statsd", "libstats_jni.so", "framework-statsd.jar", "libvivo_runtime.so",
                                        "preloaded-classes", "framework-res.apk", "libjnigraphics.so", "libjavacrypto.so",
+                                       "libmedia_jni.so", "libmedia_fixture.so",
                                        "font_fallback.xml", "fonts.xml", "libpreload_fixture.so",
                                        "app_process64", "framework.jar", "libandroid_runtime.so", "libandroid.so",
                                        "libframework-connectivity-tiramisu-jni.so", "libframework-connectivity-jni.so",
@@ -108,6 +112,9 @@ with ZipFile(sys.argv[1]) as apk:
                    b"text assets verified", b"text storage short by", b"hyphenation files",
                    b"font compatibility copy", b"Zygote font requests", b"Java stack sample", b"i18n packages",
                    b"OD38_VIVO_OS", b"ro.vivo.os.version", b"link to font_fallback.xml", b"empty numeric input",
+                   b"dalvik.vm.heapsize", b"256m", b"OD39_HEAP_PROP", b"OD39_HEAP_MAX", b"framework tool Java heap limit",
+                   b"check-media-jni", b"/system/lib64/libmedia_jni.so", b"Media JNI lookup", b"OD39_MEDIA",
+                   b"image link ignored", b"missing libraries", b"uncaught java.lang.OutOfMemoryError",
                    b"--check-fonts", b"OD37_ICU", b"OD37_TYPEFACE", b"log.tag.SystemFonts", b"log.tag.Typeface",
                    b"check-conscrypt", b"com_android_conscrypt", b"OD35_CONSCRYPT", b"Conscrypt lookup",
                    b"/apex/com.android.conscrypt/lib64/libjavacrypto.so", b"font_fallback.xml",

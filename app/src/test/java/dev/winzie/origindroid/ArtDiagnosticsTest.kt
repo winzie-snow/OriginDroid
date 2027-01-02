@@ -182,6 +182,27 @@ class ArtDiagnosticsTest {
         assertTrue(lines.size <= 12 && lines.all { it.length <= 360 })
     }
 
+    @Test fun mainThreadHeapFailureReplacesAnEarlierCaughtCauseAndKeepsOnlyBoundedSizes() {
+        for ((limit, expected) in listOf("16777216" to "16 MiB", "268435456" to "256 MiB",
+            "123456789012345" to "", "123" to "")) {
+            val logs = ArtDiagnostics(true, PreloadTrace())
+            logs.send("Caused by: android.system.ErrnoException: open failed\n" +
+                " at libcore.io.Linux.open(Linux.java:123)", 6)
+            repeat(70) { logs.send("early warning: failed to read file", 6) }
+            logs.send("Error preloading android.media.MediaFile.", 6)
+            logs.stderr("error: OD39_HEAP_MAX PRIVATE\n" +
+                "Exception in thread \"main\" java.lang.OutOfMemoryError: Failed to allocate 16 bytes, " +
+                "growth limit $limit; PRIVATE\n at android.media.MediaFile.<clinit>(MediaFile.java:87)")
+            val lines = logs.failure(true)
+            val oom = lines.single { "OutOfMemoryError" in it }
+            if (expected.isEmpty()) assertFalse("growth limit" in oom)
+            else assertTrue(oom.endsWith("ART growth limit $expected"))
+            assertTrue(lines.any { "Error preloading android.media.MediaFile" in it })
+            assertTrue(lines.any { "Java stack sample · android.media.MediaFile.<clinit>" in it })
+            assertFalse(lines.any { "ErrnoException" in it || "Linux.open" in it || "PRIVATE" in it || "OD39_" in it })
+        }
+    }
+
     @Test fun eagerCauseChainDoesNotJoinUnrelatedStartupAndInitializerExceptions() {
         val logs = ArtDiagnostics(true, PreloadTrace())
         logs.send("Caused by: java.lang.ClassNotFoundException: OtherService\n" +

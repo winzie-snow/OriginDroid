@@ -102,12 +102,12 @@ def smoke_art_plugin(root):
     print("ART plugin lookup passed with a synthetic dependency, missing client and bad exports.")
 
 
-def smoke_vivo_runtime(root):
-    """Run the fixed basename check against synthetic Linux shared objects."""
-    folder = root / "vivo-runtime"
+def smoke_platform_jni(root, mode, name, marker, require_jni):
+    """Only synthetic Linux shared objects. No JNI exports may be called."""
+    folder = root / mode
     folder.mkdir()
     probe = folder / "probe"
-    library = folder / "libvivo_runtime.so"
+    library = folder / name
     dependency = folder / "libfixturedep.so"
     cc = ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2"]
     subprocess.run(cc + ["guest-probe/binder_probe.c", "-ldl", "-o", probe], check=True)
@@ -121,17 +121,17 @@ def smoke_vivo_runtime(root):
                        input=code, text=True, check=True)
 
     def check(status, kind="", *args):
-        result = subprocess.run([probe, "check-vivo-runtime", *args], capture_output=True,
+        result = subprocess.run([probe, mode, *args], capture_output=True,
                                 text=True, env={"LD_LIBRARY_PATH": str(folder)}, timeout=5)
         assert result.returncode == status, result
-        assert result.stdout == ("" if status else f"OD34_VIVO {kind} {library}\n"), result
+        assert result.stdout == ("" if status else f"{marker} {kind} {library}\n"), result
         return result.stderr
 
     library.write_bytes(b"invalid ELF")
     assert "dlopen failed" in check(51)
     build(dependency)
     build(library, needs=dependency)
-    check(0, "OPEN")
+    check(53 if require_jni else 0, "OPEN")
     build(dependency, jni=True)
     check(53)  # A dependency supplies JNI_OnLoad, the requested file does not.
     build(library, jni=True, needs=dependency)
@@ -144,7 +144,7 @@ def smoke_vivo_runtime(root):
     build(other)
     build(library, jni=True, needs=other)
     check(52)
-    print("Vivo runtime lookup passed with synthetic libraries, missing dependency, duplicate and foreign JNI checks.")
+    print(name, "lookup passed with synthetic libraries, missing dependency, duplicate and foreign JNI checks.")
 
 
 def smoke_binder(engine, loader, fs):

@@ -103,6 +103,46 @@ class FrameworkTrialTest {
         }
     }
 
+    @Test fun toolHeapObservationShowsTheEffectiveLimitAndRejectsMalformedOrDuplicateSamples() {
+        val prefix = "OD24_ENTER\nOD24_MAPPINGS\nOD24_TRACE\nOD24_FRAMEWORK\nOD24_PARCEL\n"
+        val ok = "OD37_ICU OK\nOD37_TYPEFACE OK\nOD24_OK ${nonce.reversed()} android.os.IServiceManager\n"
+        fun check(body: String): String {
+            val report = mutableListOf<String>()
+            FrameworkTrial.verify(nonce, TrialResult(0, prefix + body + ok), report, true)
+            assertTrue(report.last().contains("Typeface initialized"))
+            return report.single { it.contains("Java heap limit") }
+        }
+        val actual = "OD39_HEAP_MAX 268435456\n"
+        assertTrue(check(actual).endsWith(" · 256 MiB"))
+        assertTrue(check("OD39_HEAP_MAX 16777216\n").endsWith(" · 16 MiB · requested 256 MiB"))
+        for (bad in listOf("", actual + actual, "OD39_HEAP_MAX 0\n", "OD39_HEAP_MAX /data/PRIVATE\n",
+            "OD39_HEAP_MAX 99999999999999999999\n", "OD39_HEAP_MAX 16777215\n")) {
+            val result = check(bad)
+            assertTrue(result.endsWith("unconfirmed"))
+            assertFalse("PRIVATE" in result)
+        }
+        assertThrows(LayoutError::class.java) {
+            FrameworkTrial.verify(nonce, TrialResult(0, prefix + actual), mutableListOf(), true)
+        }
+    }
+
+    @Test fun mediaLookupRequiresThePlatformJniEntryPointAndNoOtherMarkers() {
+        val guest = TrialRoot(folder.newFolder(), "", null)
+        val cmd = FrameworkTrial.lookupCommand(folder.newFile(), guest, GuestLookup.MEDIA)
+        assertEquals(listOf("--", BINDER_PROBE, "check-media-jni"), cmd.command().takeLast(3))
+        assertFalse(cmd.command().any { "binderfs" in it || "cmdline" in it })
+        assertFalse(cmd.environment().keys.any { it.startsWith("LD_") })
+        val ok = "OD39_MEDIA JNI /system/lib64/libmedia_jni.so\n"
+        assertTrue("JNI_OnLoad confirmed" in FrameworkTrial.verifyMedia(TrialResult(0, ok)))
+        for (bad in listOf(TrialResult(0, "", ok), TrialResult(0, ok + ok), TrialResult(0, ok + "OD34_VIVO"),
+            TrialResult(0, ok.replace("JNI", "OPEN")), TrialResult(0, ok.replace("/system/", "/system_ext/")),
+            TrialResult(0, ok.replace("media_jni", "other")), TrialResult(0, ok, "using default configuration instead"),
+            TrialResult(51, ok), TrialResult(52, ok), TrialResult(53, ok))) {
+            assertThrows(LayoutError::class.java) { FrameworkTrial.verifyMedia(bad) }
+        }
+        assertThrows(LayoutError::class.java) { ZygoteTrial.verify(TrialResult(0, ok), true) }
+    }
+
     @Test fun listingRequiresRealRuntimeAndExactLinkerPaths() {
         val rows = "libbinder.so => /system/lib64/libbinder.so\n" +
             "libandroid_runtime.so => /system/lib64/libandroid_runtime.so\nlibc.so => $BIONIC/libc.so\n"
@@ -290,6 +330,10 @@ class FrameworkTrialTest {
         assertEquals("arm64-v8a", read("ro.product.cpu.abilist64", eager))
         val version = requireNotNull(VivoOsVersion.fromSystem(listOf("ro.vivo.os.version=15.1")))
         val vivo = GuestRegistry.snapshot(pid, msg, true, true, version)
+        assertNull(read("dalvik.vm.heapsize", normal))
+        assertEquals("256m", read("dalvik.vm.heapsize", eager))
+        assertEquals("256m", read("dalvik.vm.heapsize", vivo))
+        assertNull(read("dalvik.vm.extra-opts", vivo))
         assertEquals("15.1", read("ro.vivo.os.version", vivo))
         assertEquals("true", read("servicemanager.ready", vivo))
         assertEquals("I", read("log.tag.Typeface", vivo))
@@ -494,7 +538,9 @@ class FrameworkTrialTest {
                 assertTrue(lines.any { "fonts.xml 12 bytes · font_fallback.xml 12 bytes" in it })
                 assertFalse(lines.any { "compatibility copy" in it })
                 assertTrue(lines.any { "5 additional framework JARs" in it })
+                assertTrue(lines.any { "/system/lib64/libmedia_jni.so · ARM64 ELF · dependencies checked" in it })
                 for (path in listOf(PreloadInputs.CLASSES, ConscryptJni.PATH, "/system/lib64/libjnigraphics.so",
+                    "/system/lib64/libmedia_jni.so", "/system/lib64/libmedia_fixture.so",
                     "/system/lib64/libpreload_fixture.so", "/system/fonts/Example-Regular.ttf", "/system/fonts/Fallback.ttc",
                     "/system/etc/fonts.xml", "/system/etc/font_fallback.xml", "/system/usr/hyphen-data/hyph-en-us.hyb",
                     "/system/framework/android.test.base.jar", "/system_ext/framework/androidx.window.extensions.jar")) {
@@ -525,7 +571,7 @@ class FrameworkTrialTest {
             "eager-fallback.ext4" to PreloadInputs.LEGACY, "eager-font-alias.erofs" to PreloadInputs.LEGACY,
             "eager-font-absolute.erofs" to PreloadInputs.LEGACY)) {
             withFramework(image) { framework, root, lines, _ ->
-                framework.prepare(TrialSource.X100, preload = true)
+                framework.prepare(TrialSource.AOSP, preload = true)
                 val legacy = File(root, "system/${PreloadInputs.LEGACY}")
                 val fallback = File(root, "system/${PreloadInputs.FALLBACK}")
                 assertTrue(lines.any { "font compatibility copy · /system/$missing from " in it })
@@ -541,11 +587,29 @@ class FrameworkTrialTest {
         }
     }
 
-    @Test fun neverTrustOtherLinksOrDuplicateAnUnknownFontFormat() {
+    @Test fun pd2309IgnoresLegacyLinkTextAndUsesOnlyVerifiedFallbackBytes() {
+        for (image in listOf("eager-font-link.erofs", "eager-font-traversal.erofs", "eager-font-alias.erofs")) {
+            withFramework(image) { framework, root, lines, _ ->
+                framework.prepare(TrialSource.X100, preload = true)
+                val legacy = File(root, "system/etc/fonts.xml")
+                val fallback = File(root, "system/etc/font_fallback.xml")
+                assertTrue(lines.any { "fonts.xml image link ignored" in it })
+                assertTrue(lines.any { "font compatibility copy" in it && "verified" in it })
+                assertFalse(lines.any { "/outside" in it || "../" in it })
+                assertTrue(Files.isRegularFile(legacy.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                assertFalse(Files.isSameFile(legacy.toPath(), fallback.toPath()))
+                assertFalse(Files.getPosixFilePermissions(legacy.toPath()).any { it.name.endsWith("WRITE") })
+                assertTrue(fallback.readText().contains("<!-- fixture -->"))
+                assertArrayEquals(fallback.readBytes(), legacy.readBytes())
+            }
+        }
+    }
+
+    @Test fun skipOtherAospLinksAndRejectInvalidFontRootsOnBothProfiles() {
         for (image in listOf("eager-font-link.erofs", "eager-font-other.erofs",
             "eager-font-traversal.erofs", "eager-font-invalid.erofs")) {
             withFramework(image) { framework, root, lines, _ ->
-                framework.prepare(TrialSource.X100, preload = true)
+                framework.prepare(if ("invalid" in image) TrialSource.X100 else TrialSource.AOSP, preload = true)
                 assertFalse(Files.exists(File(root, "system/etc/fonts.xml").toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 assertTrue(File(root, "system/etc/font_fallback.xml").isFile)
                 assertFalse(lines.any { "compatibility copy" in it || "/outside" in it })
@@ -584,6 +648,8 @@ class FrameworkTrialTest {
                 framework.prepare(mode)
                 assertFalse(File(root, PreloadInputs.CLASSES).exists())
                 assertFalse(File(root, "system/lib64/libpreload_fixture.so").exists())
+                assertFalse(File(root, PreloadInputs.MEDIA_PATH).exists())
+                assertFalse(File(root, "system/lib64/libmedia_fixture.so").exists())
                 assertFalse(File(root, "system/fonts").exists())
                 assertFalse(ConscryptJni.NAMESPACE in File(root, "$APP_CONFIG/ld.config.txt").readText())
                 assertFalse(lines.any { it.startsWith("Preload ·") })
@@ -593,6 +659,8 @@ class FrameworkTrialTest {
 
     @Test fun eagerPreparationRejectsInvalidInputsBeforeWritingTheLinkerConfig() {
         for ((image, cause) in listOf("vivo" to "preloaded-classes", "eager-link" to "preloaded-classes",
+            "eager-media-missing" to "Incomplete app_process64", "eager-media-link" to "missing regular guest /system/lib64/libmedia_jni.so",
+            "eager-media-program" to "Expected a shared libmedia_jni.so",
             "eager-missing-edge" to "Incomplete app_process64", "eager-program" to "Expected a shared libjnigraphics",
             "eager-crypto" to ConscryptJni.PATH)) {
             withFramework("$image.erofs") { framework, root, lines, _ ->
@@ -601,6 +669,7 @@ class FrameworkTrialTest {
                 assertFalse("outside" in error.message.orEmpty())
                 assertFalse(File(root, "$APP_CONFIG/ld.config.txt").exists())
                 if (image == "eager-missing-edge") assertTrue(lines.any { "needs libpreload_fixture.so" in it })
+                if (image == "eager-media-missing") assertTrue("libmedia_jni.so needs libmedia_fixture.so" in lines)
             }
         }
     }

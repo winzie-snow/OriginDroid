@@ -107,17 +107,30 @@ class GuestRegistryTest {
     @Test fun bionicMustReadExactlyTheExpectedVersionAndOnlyAfterPublication() {
         val version = requireNotNull(VivoOsVersion.fromSystem(listOf("ro.vivo.os.version=15.0")))
         val ready = "OD22_READ true\n"
-        val marker = "OD38_VIVO_OS 15.0\n"
+        val marker = "OD38_VIVO_OS 15.0\nOD39_HEAP_PROP 256m\n"
         val result = TrialResult(0, ready + marker)
-        GuestRegistry.verifyRead(result, true, version)
+        GuestRegistry.verifyRead(result, true, version, preload = true)
         assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(result, true) }
         assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, "OD22_UNSET\n" + marker), false) }
         for (bad in listOf(ready, marker, marker + ready, ready + marker + marker,
-            ready + marker.replace("15.0", "15"), ready + marker.replace("15.0", "15.2"))) {
-            assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, bad), true, version) }
+            ready + marker.replace("15.0", "15"), ready + marker.replace("15.0", "15.2"),
+            ready + marker.replace("256m", "16m"), ready + marker.substringBefore("OD39_"))) {
+            assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, bad), true, version, true) }
         }
-        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(1, result.text), true, version) }
-        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, result.text, fallback), true, version) }
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(1, result.text), true, version, true) }
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, result.text, fallback), true, version, true) }
+    }
+
+    @Test fun heapPropertyOnlyAppearsAfterPublicationForEagerReaders() {
+        val ready = "OD22_READ true\n"
+        val heap = "OD39_HEAP_PROP 256m\n"
+        val ok = TrialResult(0, ready + heap)
+        GuestRegistry.verifyRead(ok, true, preload = true)
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(ok, true) }
+        assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, "OD22_UNSET\n" + heap), false) }
+        for (bad in listOf(ready, heap, heap + ready, ready + heap + heap, ready + heap.replace("256m", "512m"))) {
+            assertThrows(LayoutError::class.java) { GuestRegistry.verifyRead(TrialResult(0, bad), true, preload = true) }
+        }
     }
 
     @Test fun requireLiveRegistryAndExactServiceIdentity() {

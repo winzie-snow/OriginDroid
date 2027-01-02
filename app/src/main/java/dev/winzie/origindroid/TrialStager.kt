@@ -505,7 +505,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
 
         // Use the exact class list, without rewriting, pruning or treating
         // entries as paths. The extra JARs are cached outside BOOTCLASSPATH.
-        private fun stagePreloadInputs() {
+        private fun stagePreloadInputs(pd2309: Boolean) {
             val classes = PreloadInputs.CLASSES
             val source = base + classes.removePrefix("/system/")
             val node = tree.find(source)
@@ -544,19 +544,22 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                 val file = tree.find(base + path) ?: return
                 if (file.regular && file.size > 0) assets[path] = file.size
             }
-            // Never use link or XML text to form a path. Recognize only
-            // the legacy name pointing at the fixed, regular fallback file.
+            // PD2309 ships a legacy link that is unusable in this isolated
+            // root. Ignore its target entirely. Only the fixed regular fallback
+            // can supply bytes for the private legacy name.
             val configs = listOf(PreloadInputs.LEGACY, PreloadInputs.FALLBACK)
             val inputs = configs.associateWith { tree.find(base + it) }
             for (path in configs) asset(path)
-            val alias = PreloadInputs.FALLBACK in assets && inputs[PreloadInputs.LEGACY]?.let {
-                it.symlink && tree.linkText(it) in setOf("font_fallback.xml", "/system/etc/font_fallback.xml")
-            } == true
+            val legacy = inputs[PreloadInputs.LEGACY]
+            val legacyLink = legacy?.symlink == true && PreloadInputs.FALLBACK in assets
+            val alias = legacyLink && (pd2309 || tree.linkText(requireNotNull(legacy)) in
+                setOf("font_fallback.xml", "/system/etc/font_fallback.xml"))
             report += "Preload · font config · " + configs.joinToString(" · ") { path ->
                 val node = inputs[path]
                 val state = when {
                     node == null -> "absent"
                     path in assets -> "${node.size} bytes"
+                    path == PreloadInputs.LEGACY && alias && pd2309 -> "image link ignored"
                     path == PreloadInputs.LEGACY && alias -> "link to font_fallback.xml"
                     node.symlink -> "link skipped"
                     else -> "unusable"
@@ -761,11 +764,16 @@ internal class TrialStager(private val work: File, private val report: MutableLi
             val statsJni = StatsJni.JAR in jars
             if (statsJni) report += "StatsD JNI · ${StatsJni.PATH} · ARM64 ELF · dependencies checked"
             if (preload) {
-                stagePreloadInputs()
+                stagePreloadInputs(zygoteSource == TrialSource.X100)
                 // Conscrypt's core JAR and native files were read from the
                 // same APEX in prepareArt. Never substitute a platform copy.
                 layout(ConscryptJni.JAR in jars && output(ConscryptJni.PATH).isFile,
                     "Preload · missing guest ${ConscryptJni.PATH}")
+                // CamcorderProfile loads media_jni dynamically. It is a
+                // platform library, not a reason to start any media services.
+                layout(tree.find(base + "lib64/${PreloadInputs.MEDIA}")?.regular == true,
+                    "Preload · missing regular guest ${PreloadInputs.MEDIA_PATH}")
+                val beforePreload = libraries.size
                 for (lib in PreloadInputs.libraries) enqueue("Zygote preload", lib)
                 drain()
                 for (lib in PreloadInputs.libraries) {
@@ -774,6 +782,7 @@ internal class TrialStager(private val work: File, private val report: MutableLi
                     layout(paths == listOf(expected), "Preload · unexpected provider for $lib")
                     report += "Preload · $expected · ARM64 ELF · dependencies checked"
                 }
+                report += "Preload · ${libraries.size - beforePreload} additional native libraries checked"
                 report += "Preload · private guest profile · GL driver preload and RenderScript disabled"
             }
             val config = ArtTrial.linkerConfig(true, extra.toList(), imports, statsJni, conscryptJni = preload)
